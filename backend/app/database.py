@@ -1,10 +1,24 @@
 from collections.abc import AsyncGenerator
+import logging
+import re
 import ssl
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.engine.url import make_url
 
 from app.config import settings
+
+logger = logging.getLogger("crm.db")
+
+# Amvera CNPG: из приложения в том же/другом проекте — внутренний rw-сервис, не *.tcp-*.
+# Инфо metodione-oct: «доменное имя» = cnpg-metodione-oct-rw
+_AMVERA_TCP_TO_INTERNAL = {
+    "metodione-oct-koujikin.tcp-mia0.amvera.tech": "cnpg-metodione-oct-rw",
+}
+_AMVERA_TCP_HOST_RE = re.compile(
+    r"^([a-z0-9-]+)\.tcp-[a-z0-9]+\.amvera\.tech$",
+    re.IGNORECASE,
+)
 
 
 def _effective_database_url() -> str:
@@ -23,8 +37,26 @@ def _effective_database_url() -> str:
         elif low.startswith("postgresql://") and not low.startswith("postgresql+"):
             url = "postgresql+asyncpg://" + url[len("postgresql://") :]
 
-        # Validate early to fail with a clear error in logs.
-        make_url(url)
+        parsed = make_url(url)
+        host = (parsed.host or "").lower()
+        internal = _AMVERA_TCP_TO_INTERNAL.get(host)
+        if internal is None:
+            m = _AMVERA_TCP_HOST_RE.match(host)
+            if m:
+                # metodione-oct-koujikin.tcp-… → cnpg-metodione-oct-rw (без -koujikin)
+                slug = m.group(1)
+                if slug.endswith("-koujikin"):
+                    slug = slug[: -len("-koujikin")]
+                internal = f"cnpg-{slug}-rw"
+        if internal:
+            try:
+                url = parsed.set(host=internal).render_as_string(hide_password=False)
+                make_url(url)
+                logger.info("DATABASE_URL host %s -> %s", host, internal)
+            except Exception:
+                logger.exception("DATABASE_URL internal host rewrite failed")
+        else:
+            make_url(url)
         return url
     return "sqlite+aiosqlite:///./crm.db"
 
@@ -39,12 +71,18 @@ def _candidate_hosts(host: str | None) -> list[str]:
     if not h:
         return []
     out = [h]
-    # metodione-oct-koujikin.tcp-mia0.amvera.tech → metodione-oct-koujikin, metodione-oct
+    mapped = _AMVERA_TCP_TO_INTERNAL.get(h.lower())
+    if mapped:
+        out.insert(0, mapped)
     if ".tcp-" in h.lower() and ".amvera.tech" in h.lower():
         short = h.split(".tcp-", 1)[0]
         out.append(short)
         if short.endswith("-koujikin") and len(short) > len("-koujikin"):
-            out.append(short[: -len("-koujikin")])
+            base = short[: -len("-koujikin")]
+            out.append(base)
+            out.insert(0, f"cnpg-{base}-rw")
+    if h.startswith("cnpg-") and h.endswith("-rw"):
+        out.append(h)
     seen: set[str] = set()
     uniq: list[str] = []
     for item in out:
@@ -55,7 +93,7 @@ def _candidate_hosts(host: str | None) -> list[str]:
 
 
 def _postgres_connect_args(url: str) -> dict:
-    """Amvera TCP (*.tcp-*.amvera.tech) отвечает только по SSL; plaintext Startup висит до timeout."""
+    """SSL только для внешнего TCP-прокси. Внутренний cnpg-*-rw — plain."""
     args: dict = {"timeout": 12}
     try:
         parsed = make_url(url)
@@ -68,6 +106,16 @@ def _postgres_connect_args(url: str) -> dict:
     sslmode = q.get("sslmode") or q.get("ssl") or ""
     if sslmode in {"disable", "false", "0", "off"}:
         return args
+    # CloudNativePG service внутри кластера Amvera — без SSL.
+    if host.startswith("cnpg-") or ("." not in host and "amvera" not in host):
+        return args
+    if ".tcp-" in host and "amvera.tech" in host:
+        ctx = ssl.create_default_context()
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+        args["ssl"] = ctx
+        return args
+    # Прочий удалённый PG — SSL по умолчанию.
     ctx = ssl.create_default_context()
     ctx.check_hostname = False
     ctx.verify_mode = ssl.CERT_NONE
