@@ -24,6 +24,7 @@ from app.services.payroll_rules import (
     PayrollFacts,
     _procedure_bonus,
     is_free_gift_session,
+    own_visit_count_bucket,
     referral_line_accrual,
     referral_procedure_line,
     referral_visit_paid,
@@ -166,6 +167,8 @@ async def load_payroll_facts(
 
     single = Decimal("0")
     sessions: dict[int, int] = {uid: 0 for uid in user_ids}
+    osteo_sessions: dict[int, int] = {uid: 0 for uid in user_ids}
+    free_sessions: dict[int, int] = {uid: 0 for uid in user_ids}
     own_osteo: dict[int, Decimal] = {uid: Decimal("0") for uid in user_ids}
     ref_osteo: dict[int, Decimal] = {uid: Decimal("0") for uid in user_ids}
     ref_tms: dict[int, Decimal] = {uid: Decimal("0") for uid in user_ids}
@@ -202,27 +205,37 @@ async def load_payroll_facts(
         label = direction_name or title or ""
         line = service_line(label)
         gift = is_free_gift_session(service_amount, amount, title, comment, direction_name)
-        bonus_line = line in ("massage", "speech_massage", "tms")
-        if gift and bonus_line:
+        uid = int(crm_user_id) if crm_user_id is not None else None
+        bucket = own_visit_count_bucket(line, gift)
+        if bucket == "skip":
+            continue
+        # Бесплатный массаж/остеопат: в общий счёт сеансов + графа бесп.; в кассу не кладём.
+        if bucket == "free":
+            if uid is not None and uid in user_ids:
+                free_sessions[uid] = free_sessions.get(uid, 0) + 1
+                if line == "massage":
+                    sessions[uid] = sessions.get(uid, 0) + 1
+                elif line == "osteopath":
+                    osteo_sessions[uid] = osteo_sessions.get(uid, 0) + 1
             continue
         if classify_product_kind(label) == "other_service":
             single += amount
         ref_line = referral_procedure_line(direction_name, title)
         rid = int(referred_by) if referred_by is not None else None
         if rid is not None and rid in user_ids and amount > 0 and ref_line is not None:
-            bucket = {
+            ref_bucket = {
                 "osteopath": ref_osteo,
                 "tms": ref_tms,
                 "lab": ref_lab,
                 "massage": ref_massage,
             }[ref_line]
-            bucket[rid] = bucket.get(rid, Decimal("0")) + amount
-        uid = int(crm_user_id) if crm_user_id is not None else None
+            ref_bucket[rid] = ref_bucket.get(rid, Decimal("0")) + amount
         if uid is None or uid not in user_ids:
             continue
         if line in ("massage", "speech_massage"):
             sessions[uid] = sessions.get(uid, 0) + 1
         if line == "osteopath":
+            osteo_sessions[uid] = osteo_sessions.get(uid, 0) + 1
             own_osteo[uid] = own_osteo.get(uid, Decimal("0")) + amount
 
     referred: dict[int, int] = {uid: 0 for uid in user_ids}
@@ -287,7 +300,9 @@ async def load_payroll_facts(
             lab_paid=ref_lab.get(uid, Decimal("0")),
             massage_paid=ref_massage.get(uid, Decimal("0")),
             own_sessions=sessions.get(uid, 0),
+            own_osteopath_sessions=osteo_sessions.get(uid, 0),
             own_osteopath_paid=own_osteo.get(uid, Decimal("0")),
+            own_free_sessions=free_sessions.get(uid, 0),
             referred_main_courses=referred.get(uid, 0),
             first_course_payments=first_paid.get(uid, Decimal("0")),
             debt_collected=collected,

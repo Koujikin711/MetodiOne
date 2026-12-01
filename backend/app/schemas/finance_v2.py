@@ -138,6 +138,9 @@ class FinancePayrollRow(BaseModel):
     payout_bank: str | None = None
     base_salary: Decimal | None = None
     bonus: Decimal = Decimal("0")
+    sessions: int = 0
+    paid_sessions: int = 0
+    free_sessions: int = 0
     debt: Decimal = Decimal("0")
     debt_label: str = ""
     formula: str = ""

@@ -2,9 +2,15 @@ import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 
+import { MonthYearPicker } from "@/components/MonthYearPicker";
 import { apiFetch } from "@/lib/api";
 import { formatMoney } from "@/lib/money";
 import type { BookingSpecialist } from "@/lib/types";
+
+function currentYearMonth(): string {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+}
 
 export type UpcomingPeriod = "today" | "tomorrow" | "next_7_days" | "next_30_days";
 
@@ -47,6 +53,7 @@ type Report = {
   next_7_days_to: string;
   next_30_days_from: string;
   next_30_days_to: string;
+  year_month?: string;
   summary: Summary;
   services: ServiceRow[];
 };
@@ -143,6 +150,7 @@ export function BookingUpcomingServicesReport({
 }: Props) {
   const [specialistId, setSpecialistId] = useState<number | "">("");
   const [directionFilter, setDirectionFilter] = useState<number | "">("");
+  const [yearMonth, setYearMonth] = useState(currentYearMonth);
   const [sortKey, setSortKey] = useState<SortKey>("next_7_days");
   const [sortDir, setSortDir] = useState<"asc" | "desc">("desc");
   const [drill, setDrill] = useState<DrillTarget | null>(null);
@@ -152,8 +160,9 @@ export function BookingUpcomingServicesReport({
     const p = new URLSearchParams();
     if (specialistId !== "") p.set("specialist_id", String(specialistId));
     if (directionFilter !== "") p.set("direction_id", String(directionFilter));
+    if (yearMonth) p.set("year_month", yearMonth);
     return p.toString();
-  }, [specialistId, directionFilter]);
+  }, [specialistId, directionFilter, yearMonth]);
 
   const reportQuery = useQuery({
     queryKey: ["booking-upcoming-services", qs],
@@ -169,8 +178,9 @@ export function BookingUpcomingServicesReport({
     p.set("page_size", "50");
     if (drill.directionId != null) p.set("direction_id", String(drill.directionId));
     if (specialistId !== "") p.set("specialist_id", String(specialistId));
+    if (yearMonth) p.set("year_month", yearMonth);
     return p.toString();
-  }, [drill, page, specialistId]);
+  }, [drill, page, specialistId, yearMonth]);
 
   const drillQuery = useQuery({
     queryKey: ["booking-upcoming-drill", drillQs],
@@ -269,6 +279,19 @@ export function BookingUpcomingServicesReport({
               </option>
             ))}
           </select>
+        </label>
+        <label className="block text-sm mo-muted">
+          Месяц
+          <div className="mt-1 min-w-[10rem]">
+            <MonthYearPicker
+              compact
+              value={yearMonth}
+              onChange={(v) => {
+                setYearMonth(v || currentYearMonth());
+                setDrill(null);
+              }}
+            />
+          </div>
         </label>
         {reportQuery.data?.timezone ? (
           <p className="pb-2 text-xs mo-muted">Часовой пояс: {reportQuery.data.timezone}</p>

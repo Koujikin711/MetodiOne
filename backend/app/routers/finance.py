@@ -208,6 +208,13 @@ async def get_osv(
     return await load_osv_summary(db, company_id=company_id, year=year, month=month, limit=limit)
 
 
+async def _assert_finance_reports_access(db: AsyncSession, user) -> None:
+    """Отчёты ДДС/ОПиУ: финансы или роли журнала расходов (бухгалтер)."""
+    if can_access_expenses(user.role):
+        return
+    await assert_finance_access(db, user)
+
+
 @router.get("/reports/dds", response_model=FinanceDdsReportRead)
 async def get_dds_report(
     db: Annotated[AsyncSession, Depends(get_db)],
@@ -215,7 +222,7 @@ async def get_dds_report(
     company_id: CurrentCompanyId,
     year: int = Query(default_factory=lambda: datetime.now().year, ge=2020, le=2100),
 ) -> FinanceDdsReportRead:
-    await assert_finance_access(db, current_user)
+    await _assert_finance_reports_access(db, current_user)
     return await build_dds_report(db, company_id=company_id, year=year)
 
 
@@ -226,7 +233,7 @@ async def get_opiu_report(
     company_id: CurrentCompanyId,
     year: int = Query(default_factory=lambda: datetime.now().year, ge=2020, le=2100),
 ) -> FinanceOpiuReportRead:
-    await assert_finance_access(db, current_user)
+    await _assert_finance_reports_access(db, current_user)
     return await build_opiu_report(db, company_id=company_id, year=year)
 
 
@@ -490,6 +497,19 @@ async def payroll_sheet(
         ):
             continue
         remainder = (salary or Decimal("0")) + bonus + adjustment + debt - paid
+        if profile == "massage":
+            sessions_n = int(facts.own_sessions)
+            free_n = int(facts.own_free_sessions)
+        elif profile == "osteopath":
+            sessions_n = int(facts.own_osteopath_sessions)
+            free_n = int(facts.own_free_sessions)
+        elif profile == "speech_massage":
+            sessions_n = int(facts.own_sessions)
+            free_n = 0
+        else:
+            sessions_n = 0
+            free_n = 0
+        paid_n = max(0, sessions_n - free_n)
         out.append(
             FinancePayrollRow(
                 user_id=uid,
@@ -503,6 +523,9 @@ async def payroll_sheet(
                 payout_bank=user.payout_bank,
                 base_salary=salary,
                 bonus=bonus,
+                sessions=sessions_n,
+                paid_sessions=paid_n,
+                free_sessions=free_n,
                 debt=debt,
                 debt_label="Вписывается вручную. Минус — сотрудник должен компании. Авансы берутся из расходов ФОТ.",
                 formula=accrued.formula,

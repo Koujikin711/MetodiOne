@@ -47,6 +47,9 @@ type PayrollRow = {
   payout_bank: string | null;
   base_salary: string | number | null;
   bonus: string | number;
+  sessions?: number;
+  paid_sessions?: number;
+  free_sessions?: number;
   debt: string | number;
   debt_label: string;
   formula: string;
@@ -292,6 +295,26 @@ function PayrollLine({
             if (parsedBonus !== Number(row.bonus || 0)) save.mutate();
           }}
         />
+      </td>
+      <td
+        className="payroll-num"
+        title="Платные сеансы. В бонус массажа входит сумма платных + бесплатных."
+      >
+        {Number(row.paid_sessions || 0) > 0 || Number(row.sessions || 0) > 0
+          ? Number(row.paid_sessions ?? Math.max(0, Number(row.sessions || 0) - Number(row.free_sessions || 0))).toLocaleString(
+              "ru-RU",
+            )
+          : "—"}
+      </td>
+      <td
+        className="payroll-num"
+        title="Бесплатные (подарок / 0/0). В кассу 0, в общий счёт сеансов входят."
+      >
+        {Number(row.free_sessions || 0) > 0 ? (
+          <span className="font-medium">{Number(row.free_sessions).toLocaleString("ru-RU")}</span>
+        ) : (
+          "—"
+        )}
       </td>
       <td className={parsedDebt < 0 ? "payroll-num payroll-debt-minus" : "payroll-num"} title={row.debt_label || undefined}>
         <input
@@ -1218,7 +1241,7 @@ export function ExpensesPage() {
               </span>
             </div>
             <p className="payroll-note">
-              Графы строки правятся вручную. «К выплате» — сумма оклада, начисления, долга и корректировки минус авансы. Долг: минус — сотрудник должен компании, без минуса — компания должна сотруднику. Пока аванс не вписан, он берётся из расходов за этот месяц (ФОТ или зарплата).
+              Графы строки правятся вручную. У массажа и остеопата «Платные» / «Бесплатники» — один общий счёт сеансов, просто разделённый; в кассу идут только платные. «К выплате» — оклад, начисление, долг и корректировка минус авансы.
             </p>
             {payrollQuery.isLoading ? <p className="text-sm mo-muted">Загрузка…</p> : null}
             {payrollQuery.isError ? (
@@ -1236,6 +1259,8 @@ export function ExpensesPage() {
                     <col className="payroll-col-bank" />
                     <col className="payroll-col-num" />
                     <col className="payroll-col-num" />
+                    <col className="payroll-col-num" />
+                    <col className="payroll-col-num" />
                     <col className="payroll-col-debt" />
                     <col className="payroll-col-adjust" />
                     <col className="payroll-col-num" />
@@ -1248,6 +1273,18 @@ export function ExpensesPage() {
                       <th>Выплата</th>
                       <th className="payroll-num">Оклад</th>
                       <th className="payroll-num">Начисление</th>
+                      <th
+                        className="payroll-num"
+                        title="Платные сеансы массажа / остеопата"
+                      >
+                        Платные
+                      </th>
+                      <th
+                        className="payroll-num"
+                        title="Бесплатные сеансы (подарок / 0/0) — в общем счёте, в кассе 0"
+                      >
+                        Бесплатники
+                      </th>
                       <th className="payroll-num payroll-debt" title="долг− — сотрудник должен компании. долг+ — компания должна сотруднику.">
                         долг−
                         <br />

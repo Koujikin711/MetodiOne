@@ -207,13 +207,31 @@ class PayrollFacts:
     lab_paid: Decimal = Decimal("0")
     massage_paid: Decimal = Decimal("0")
     own_sessions: int = 0
+    own_osteopath_sessions: int = 0
     own_osteopath_paid: Decimal = Decimal("0")
+    own_free_sessions: int = 0
     referred_main_courses: int = 0
     first_course_payments: Decimal = Decimal("0")
     kpi_bonus: Decimal = Decimal("0")
     debt_collected: Decimal = Decimal("0")
     open_debt: Decimal = Decimal("0")
     single_procedure_paid: Decimal = Decimal("0")
+
+
+def own_visit_count_bucket(line: str, gift: bool) -> str | None:
+    """Куда отнести свой завершённый визит массажа/остеопата.
+
+    paid — обычный сеанс (и в итог, и в «платные»);
+    free — тоже в общий итог сеансов, плюс графа бесплатников (в кассу 0);
+    skip — ТМС/лого подарок, не считаем.
+    """
+    if line in ("massage", "osteopath"):
+        return "free" if gift else "paid"
+    if gift and line in ("speech_massage", "tms"):
+        return "skip"
+    if line == "speech_massage":
+        return "paid"
+    return None
 
 
 @dataclass(frozen=True)
@@ -318,13 +336,17 @@ def accrue(profile: str, facts: PayrollFacts, *, card_salary: Decimal | None) ->
             "3 000 + 100 за каждую продажу основного курса, где этот эксперт указан менеджером",
         )
     if profile == "massage":
-        extra = max(0, int(facts.own_sessions) - MASSAGE_SESSION_FLOOR)
+        total = int(facts.own_sessions)
+        free_n = int(facts.own_free_sessions)
+        paid_n = max(0, total - free_n)
+        extra = max(0, total - MASSAGE_SESSION_FLOOR)
+        split = f"{paid_n} платных + {free_n} бесп." if free_n else f"{total} сеансов"
         return PayrollAccrual(
             Decimal("3000"),
             _q(Decimal(extra) * SESSION_BONUS),
             Decimal("0"),
             "",
-            f"3 000 + сеансы сверх {MASSAGE_SESSION_FLOOR} × 27",
+            f"3 000 + сеансы сверх {MASSAGE_SESSION_FLOOR} × 27 ({split})",
         )
     if profile == "speech_massage":
         extra = max(0, int(facts.own_sessions) - SPEECH_SESSION_FLOOR)
@@ -336,12 +358,16 @@ def accrue(profile: str, facts: PayrollFacts, *, card_salary: Decimal | None) ->
             f"4 500 + сеансы сверх {SPEECH_SESSION_FLOOR} × 27",
         )
     if profile == "osteopath":
+        total = int(facts.own_osteopath_sessions)
+        free_n = int(facts.own_free_sessions)
+        paid_n = max(0, total - free_n)
+        split = f"{paid_n} платных + {free_n} бесп." if free_n else f"{total} сеансов"
         return PayrollAccrual(
             Decimal("0"),
             _q(facts.own_osteopath_paid * OSTEOPATH_EXPERT_SHARE),
             Decimal("0"),
             "",
-            "30% от оплаченных сеансов остеопата",
+            f"30% от кассы остеопата ({split})",
         )
     if profile == "manager":
         excess = facts.first_course_payments - MANAGER_FIRST_PAYMENT_FLOOR

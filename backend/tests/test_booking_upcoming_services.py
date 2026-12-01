@@ -78,6 +78,33 @@ def test_month_excludes_next_month_and_includes_first():
     assert svc.period_appointment_count(appts, "next_30_days", today=today) == 2
 
 
+def test_selected_report_month_not_current():
+    """Карточка «Месяц» считает выбранный YYYY-MM, а не текущий."""
+    today = date(2026, 12, 1)
+    report_month = date(2026, 11, 1)
+    appts = [
+        _appt(id=1, direction_id=1, day=date(2026, 11, 15)),
+        _appt(id=2, direction_id=1, day=date(2026, 12, 2)),
+    ]
+    assert (
+        svc.period_appointment_count(
+            appts, "next_30_days", today=today, report_month=report_month,
+        )
+        == 1
+    )
+    from_ymd, to_ymd = svc.period_ymd_span(
+        "next_30_days", today=today, report_month=report_month,
+    )
+    assert from_ymd == "2026-11-01"
+    assert to_ymd == "2026-11-30"
+
+
+def test_parse_year_month():
+    assert svc.parse_year_month("2026-11") == date(2026, 11, 1)
+    assert svc.parse_year_month("bad") is None
+    assert svc.parse_year_month(None) is None
+
+
 def test_cancelled_excluded_from_future_load():
     today = date(2026, 9, 25)
     appts = [

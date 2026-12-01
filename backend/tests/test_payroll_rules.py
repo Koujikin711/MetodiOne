@@ -9,6 +9,7 @@ from app.services.payroll_rules import (
     carried_company_debt,
     company_balance,
     is_free_gift_session,
+    own_visit_count_bucket,
     payroll_name_on,
     payroll_profile,
     referral_procedure_line,
@@ -55,6 +56,35 @@ def test_free_gift_massage_and_tms_are_not_bonus_sessions():
     assert is_free_gift_session(150, 0, "Массаж", "подарок") is True
     assert is_free_gift_session(150, 150, "Массаж") is False
     assert is_free_gift_session(200, 0, "ТМС") is False
+
+
+def test_massage_and_osteopath_free_visits_go_to_free_bucket():
+    assert own_visit_count_bucket("massage", True) == "free"
+    assert own_visit_count_bucket("osteopath", True) == "free"
+    assert own_visit_count_bucket("massage", False) == "paid"
+    assert own_visit_count_bucket("osteopath", False) == "paid"
+    assert own_visit_count_bucket("tms", True) == "skip"
+    assert own_visit_count_bucket("speech_massage", True) == "skip"
+    assert own_visit_count_bucket("speech_massage", False) == "paid"
+    assert own_visit_count_bucket("tms", False) is None
+
+
+def test_massage_and_osteopath_formulas_split_paid_and_free():
+    # 210 всего = 207 платных + 3 бесп. — бонус от полного счёта
+    massage = accrue(
+        "massage",
+        PayrollFacts(own_sessions=210, own_free_sessions=3),
+        card_salary=None,
+    )
+    osteo = accrue(
+        "osteopath",
+        PayrollFacts(own_osteopath_paid=Decimal("1000"), own_osteopath_sessions=5, own_free_sessions=2),
+        card_salary=None,
+    )
+    assert "207 платных + 3 бесп." in massage.formula
+    assert massage.bonus == Decimal("54.00")
+    assert "3 платных + 2 бесп." in osteo.formula
+    assert osteo.bonus == Decimal("300.00")
 
 
 def test_payroll_sheet_starts_with_doctors_then_massage_then_managers():

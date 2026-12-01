@@ -3029,6 +3029,51 @@ async def patch_appointment_referrer(
     )
 
 
+@router.post("/appointments/{appointment_id}/whatsapp-confirm", response_model=BookingAppointmentRead)
+async def resend_appointment_whatsapp_confirm(
+    appointment_id: int,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    current_user: CurrentUser,
+    company_id: CurrentCompanyId,
+) -> BookingAppointmentRead:
+    """Повторно отправить «Вы записаны…» в WhatsApp (если ещё не ушло или сбой)."""
+    await _assert_expert_readonly_for_booking(db, current_user)
+    if current_user.role not in (
+        UserRole.owner,
+        UserRole.super_owner,
+        UserRole.admin,
+        UserRole.administrator,
+        UserRole.manager,
+    ):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Недостаточно прав")
+    appt = await db.get(BookingAppointment, appointment_id)
+    if appt is None or appt.company_id != company_id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Запись не найдена")
+    if appt.status != "booked":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Подтверждение только для активной записи",
+        )
+    wa_sent = await send_booking_confirmation_if_needed(db, appointment=appt)
+    await db.refresh(appt)
+    direction = await db.get(BookingDirection, appt.direction_id) if appt.direction_id else None
+    specialist = await db.get(BookingSpecialist, appt.specialist_id) if appt.specialist_id else None
+    labels = await _visit_labels_for_ids(db, company_id=company_id, appointment_ids=[int(appt.id)])
+    li = labels.get(int(appt.id))
+    return await _booking_appointment_read(
+        db,
+        appt,
+        direction_name=direction.name if direction else None,
+        specialist_name=specialist.full_name if specialist else None,
+        viewer=current_user,
+        visit_number=li.visit_number if li else None,
+        visit_label=li.visit_label if li else None,
+        visit_stream=li.visit_stream if li else None,
+        visit_stream_day=li.visit_stream_day if li else None,
+        whatsapp_confirmation_sent=wa_sent,
+    )
+
+
 @router.patch("/appointments/{appointment_id}/status", response_model=BookingAppointmentRead)
 async def patch_appointment_status(
     appointment_id: int,
@@ -3570,10 +3615,16 @@ async def upcoming_services_report(
     company_id: CurrentCompanyId,
     specialist_id: int | None = Query(default=None, ge=1),
     direction_id: int | None = Query(default=None, ge=1),
+    year_month: str | None = Query(
+        default=None,
+        description="YYYY-MM — календарный месяц для карточки «Месяц»",
+        pattern=r"^\d{4}-\d{2}$",
+    ),
 ) -> UpcomingServicesReport:
-    """Сводка будущей загрузки: сегодня / завтра / 7 / 30 дней по услугам."""
+    """Сводка загрузки: сегодня / завтра / неделя / выбранный месяц по услугам."""
     today = upcoming_svc.local_today()
-    win_start, win_end = upcoming_svc.report_window_utc(today=today)
+    report_month = upcoming_svc.parse_year_month(year_month) or today.replace(day=1)
+    win_start, win_end = upcoming_svc.report_window_utc(today=today, report_month=report_month)
     scope = await _upcoming_scope_filters(
         db, current_user, specialist_id=specialist_id, direction_id=direction_id,
     )
@@ -3636,7 +3687,9 @@ async def upcoming_services_report(
             name_by_id[int(rid)] = str(rname or "—")
         direction_ids = list(dict.fromkeys(direction_ids))
 
-    by_dir = upcoming_svc.aggregate_by_direction(lites, direction_ids, today=today)
+    by_dir = upcoming_svc.aggregate_by_direction(
+        lites, direction_ids, today=today, report_month=report_month,
+    )
     zero = {
         "today_appointments": 0,
         "today_unique_patients": 0,
@@ -3664,17 +3717,23 @@ async def upcoming_services_report(
         today=upcoming_svc.period_appointment_count(lites, "today", today=today),
         tomorrow=upcoming_svc.period_appointment_count(lites, "tomorrow", today=today),
         next_7_days=upcoming_svc.period_appointment_count(lites, "next_7_days", today=today),
-        next_30_days=upcoming_svc.period_appointment_count(lites, "next_30_days", today=today),
+        next_30_days=upcoming_svc.period_appointment_count(
+            lites, "next_30_days", today=today, report_month=report_month,
+        ),
         today_unique_patients=upcoming_svc.period_unique_count(lites, "today", today=today),
         tomorrow_unique_patients=upcoming_svc.period_unique_count(lites, "tomorrow", today=today),
         next_7_days_unique_patients=upcoming_svc.period_unique_count(lites, "next_7_days", today=today),
-        next_30_days_unique_patients=upcoming_svc.period_unique_count(lites, "next_30_days", today=today),
+        next_30_days_unique_patients=upcoming_svc.period_unique_count(
+            lites, "next_30_days", today=today, report_month=report_month,
+        ),
         today_breakdown=UpcomingServicesTodayBreakdown(**bd),
     )
 
     tmr = today + timedelta(days=1)
     w_from, w_to = upcoming_svc.period_ymd_span("next_7_days", today=today)
-    m_from, m_to = upcoming_svc.period_ymd_span("next_30_days", today=today)
+    m_from, m_to = upcoming_svc.period_ymd_span(
+        "next_30_days", today=today, report_month=report_month,
+    )
     return UpcomingServicesReport(
         timezone=settings.booking_timezone or "Asia/Dushanbe",
         today_ymd=today.isoformat(),
@@ -3683,6 +3742,7 @@ async def upcoming_services_report(
         next_7_days_to=w_to,
         next_30_days_from=m_from,
         next_30_days_to=m_to,
+        year_month=f"{report_month.year:04d}-{report_month.month:02d}",
         summary=summary,
         services=services,
     )
@@ -3696,6 +3756,11 @@ async def upcoming_services_drilldown(
     period: Literal["today", "tomorrow", "next_7_days", "next_30_days"] = Query(...),
     direction_id: int | None = Query(default=None, ge=1),
     specialist_id: int | None = Query(default=None, ge=1),
+    year_month: str | None = Query(
+        default=None,
+        description="YYYY-MM — для period=next_30_days",
+        pattern=r"^\d{4}-\d{2}$",
+    ),
     status: str | None = Query(default=None, max_length=32),
     search: str | None = Query(default=None, max_length=120),
     page: int = Query(1, ge=1),
@@ -3703,7 +3768,10 @@ async def upcoming_services_drilldown(
 ) -> UpcomingServicesDrillDown:
     """Список записей периода — totals совпадают с summary при тех же фильтрах."""
     today = upcoming_svc.local_today()
-    range_start, range_end = upcoming_svc.period_bounds_utc(period, today=today)
+    report_month = upcoming_svc.parse_year_month(year_month) or today.replace(day=1)
+    range_start, range_end = upcoming_svc.period_bounds_utc(
+        period, today=today, report_month=report_month,
+    )
     scope = await _upcoming_scope_filters(
         db, current_user, specialist_id=specialist_id, direction_id=direction_id,
     )
@@ -3752,7 +3820,9 @@ async def upcoming_services_drilldown(
     unique_patients = upcoming_svc.unique_patient_count(lites)
     daily = [
         UpcomingServicesDailyBucket(date_ymd=ymd, appointments=n)
-        for ymd, n in upcoming_svc.daily_breakdown(lites, period, today=today)
+        for ymd, n in upcoming_svc.daily_breakdown(
+            lites, period, today=today, report_month=report_month,
+        )
     ]
 
     offset = (page - 1) * page_size
@@ -3809,7 +3879,9 @@ async def upcoming_services_drilldown(
             ),
         )
 
-    from_ymd, to_ymd = upcoming_svc.period_ymd_span(period, today=today)
+    from_ymd, to_ymd = upcoming_svc.period_ymd_span(
+        period, today=today, report_month=report_month,
+    )
 
     return UpcomingServicesDrillDown(
         period=period,

@@ -54,6 +54,8 @@ class UpcomingServicesReport(BaseModel):
     next_7_days_to: str
     next_30_days_from: str
     next_30_days_to: str
+    # Выбранный календарный месяц для карточки «Месяц» (YYYY-MM).
+    year_month: str
     summary: UpcomingServicesSummary
     services: list[UpcomingServicesServiceRow] = Field(default_factory=list)
 

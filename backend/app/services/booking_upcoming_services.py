@@ -56,12 +56,31 @@ def calendar_month_span(d0: date) -> tuple[date, date]:
     return start, end
 
 
+def parse_year_month(raw: str | None) -> date | None:
+    """YYYY-MM → 1-е число месяца; иначе None."""
+    text = (raw or "").strip()
+    if not text:
+        return None
+    try:
+        y_s, m_s = text.split("-", 1)
+        y, m = int(y_s), int(m_s)
+        if m < 1 or m > 12:
+            return None
+        return date(y, m, 1)
+    except (TypeError, ValueError):
+        return None
+
+
 def period_bounds_utc(
     period: PeriodKey,
     *,
     today: date | None = None,
+    report_month: date | None = None,
 ) -> tuple[datetime, datetime]:
-    """Inclusive calendar start, exclusive end — в UTC."""
+    """Inclusive calendar start, exclusive end — в UTC.
+
+    report_month — якорь для карточки «Месяц» (1-е число выбранного YYYY-MM).
+    """
     d0 = today or local_today()
     if period == "today":
         return day_bounds_utc(d0)
@@ -74,15 +93,20 @@ def period_bounds_utc(
         _, end = day_bounds_utc(w1)
         return start, end
     if period == "next_30_days":
-        # Календарный месяц (1 … конец месяца)
-        m0, m1 = calendar_month_span(d0)
+        # Календарный месяц (1 … конец месяца) — выбранный или текущий
+        m0, m1 = calendar_month_span(report_month or d0)
         start, _ = day_bounds_utc(m0)
         _, end = day_bounds_utc(m1)
         return start, end
     raise ValueError(f"Unknown period: {period}")
 
 
-def period_ymd_span(period: PeriodKey, *, today: date | None = None) -> tuple[str, str]:
+def period_ymd_span(
+    period: PeriodKey,
+    *,
+    today: date | None = None,
+    report_month: date | None = None,
+) -> tuple[str, str]:
     """Даты периода для UI (включительно)."""
     d0 = today or local_today()
     if period == "today":
@@ -94,16 +118,20 @@ def period_ymd_span(period: PeriodKey, *, today: date | None = None) -> tuple[st
         a, b = calendar_week_span(d0)
         return a.isoformat(), b.isoformat()
     if period == "next_30_days":
-        a, b = calendar_month_span(d0)
+        a, b = calendar_month_span(report_month or d0)
         return a.isoformat(), b.isoformat()
     raise ValueError(f"Unknown period: {period}")
 
 
-def report_window_utc(*, today: date | None = None) -> tuple[datetime, datetime]:
-    """Горизонт загрузки: объединение недели и месяца (плюс today/tomorrow внутри)."""
+def report_window_utc(
+    *,
+    today: date | None = None,
+    report_month: date | None = None,
+) -> tuple[datetime, datetime]:
+    """Горизонт загрузки: неделя «сегодня» + выбранный (или текущий) месяц."""
     d0 = today or local_today()
     w0, w1 = calendar_week_span(d0)
-    m0, m1 = calendar_month_span(d0)
+    m0, m1 = calendar_month_span(report_month or d0)
     start_d = min(w0, m0, d0)
     end_d = max(w1, m1, d0 + timedelta(days=1))
     start, _ = day_bounds_utc(start_d)
@@ -141,8 +169,9 @@ def filter_period(
     period: PeriodKey,
     *,
     today: date | None = None,
+    report_month: date | None = None,
 ) -> list[ApptLite]:
-    start, end = period_bounds_utc(period, today=today)
+    start, end = period_bounds_utc(period, today=today, report_month=report_month)
     return [a for a in appts if counts_as_load(a.status) and _in_range(a.start_at, start, end)]
 
 
@@ -152,12 +181,24 @@ def unique_patient_count(appts: Iterable[ApptLite]) -> int:
     return len(ids)
 
 
-def period_appointment_count(appts: Iterable[ApptLite], period: PeriodKey, *, today: date | None = None) -> int:
-    return len(filter_period(appts, period, today=today))
+def period_appointment_count(
+    appts: Iterable[ApptLite],
+    period: PeriodKey,
+    *,
+    today: date | None = None,
+    report_month: date | None = None,
+) -> int:
+    return len(filter_period(appts, period, today=today, report_month=report_month))
 
 
-def period_unique_count(appts: Iterable[ApptLite], period: PeriodKey, *, today: date | None = None) -> int:
-    return unique_patient_count(filter_period(appts, period, today=today))
+def period_unique_count(
+    appts: Iterable[ApptLite],
+    period: PeriodKey,
+    *,
+    today: date | None = None,
+    report_month: date | None = None,
+) -> int:
+    return unique_patient_count(filter_period(appts, period, today=today, report_month=report_month))
 
 
 def today_status_breakdown(appts: Iterable[ApptLite], *, today: date | None = None) -> dict[str, int]:
@@ -185,6 +226,7 @@ def aggregate_by_direction(
     direction_ids: list[int],
     *,
     today: date | None = None,
+    report_month: date | None = None,
 ) -> dict[int, dict[str, int]]:
     """direction_id → counts for appointments/unique per period."""
     rows = [a for a in appts if counts_as_load(a.status)]
@@ -202,8 +244,12 @@ def aggregate_by_direction(
             "tomorrow_unique_patients": period_unique_count(bucket, "tomorrow", today=today),
             "next_7_days_appointments": period_appointment_count(bucket, "next_7_days", today=today),
             "next_7_days_unique_patients": period_unique_count(bucket, "next_7_days", today=today),
-            "next_30_days_appointments": period_appointment_count(bucket, "next_30_days", today=today),
-            "next_30_days_unique_patients": period_unique_count(bucket, "next_30_days", today=today),
+            "next_30_days_appointments": period_appointment_count(
+                bucket, "next_30_days", today=today, report_month=report_month,
+            ),
+            "next_30_days_unique_patients": period_unique_count(
+                bucket, "next_30_days", today=today, report_month=report_month,
+            ),
         }
     return result
 
@@ -213,6 +259,7 @@ def daily_breakdown(
     period: PeriodKey,
     *,
     today: date | None = None,
+    report_month: date | None = None,
 ) -> list[tuple[str, int]]:
     """Список (YYYY-MM-DD, count) для дней периода (только load statuses)."""
     d0 = today or local_today()
@@ -224,10 +271,10 @@ def daily_breakdown(
         w0, w1 = calendar_week_span(d0)
         days = [w0 + timedelta(days=i) for i in range((w1 - w0).days + 1)]
     else:
-        m0, m1 = calendar_month_span(d0)
+        m0, m1 = calendar_month_span(report_month or d0)
         days = [m0 + timedelta(days=i) for i in range((m1 - m0).days + 1)]
 
-    filtered = filter_period(appts, period, today=today)
+    filtered = filter_period(appts, period, today=today, report_month=report_month)
     counts: dict[str, int] = {d.isoformat(): 0 for d in days}
     for a in filtered:
         ymd = ymd_in_booking_tz(a.start_at)
