@@ -2,7 +2,6 @@ from collections.abc import AsyncGenerator
 import logging
 import re
 import ssl
-from urllib.parse import unquote
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.engine.url import make_url
@@ -11,14 +10,13 @@ from app.config import settings
 
 logger = logging.getLogger("crm.db")
 
-# Публичный TCP Amvera снаружи жив; из контейнера *.tcp-*.amvera.tech часто висит.
-_AMVERA_TCP_HOST_IP = {
-    "metodione-oct-koujikin.tcp-mia0.amvera.tech": "84.75.220.186",
-}
 _AMVERA_TCP_HOST_RE = re.compile(
     r"^([a-z0-9-]+)\.tcp-[a-z0-9]+\.amvera\.tech$",
     re.IGNORECASE,
 )
+_AMVERA_TCP_HOST_IP = {
+    "metodione-oct-koujikin.tcp-mia0.amvera.tech": "84.75.220.186",
+}
 
 
 def _normalize_database_url(raw: str) -> str:
@@ -38,12 +36,45 @@ def _normalize_database_url(raw: str) -> str:
     return url
 
 
+def _prefer_amvera_internal_host(url: str) -> str:
+    """*.tcp-*.amvera.tech снаружи ок, из контейнера часто висит — пробуем имя сервиса.
+
+    Amvera в одном проекте резолвит сервис PostgreSQL по short-name без .tcp-...
+    """
+    try:
+        parsed = make_url(url)
+    except Exception:
+        return url
+    host = parsed.host or ""
+    m = _AMVERA_TCP_HOST_RE.match(host)
+    if not m:
+        return url
+    internal = m.group(1)
+    try:
+        return parsed.set(host=internal).render_as_string(hide_password=False)
+    except Exception:
+        # fallback: грубая замена хоста
+        return url.replace(f"@{host}", f"@{internal}").replace(f"@{host}:", f"@{internal}:")
+
+
 def _effective_database_url() -> str:
     url = _normalize_database_url(settings.database_url or "")
-    if url:
-        make_url(url)
+    if not url:
+        return "sqlite+aiosqlite:///./crm.db"
+    make_url(url)
+    # Сначала внутренний хост (без tcp-прокси).
+    preferred = _prefer_amvera_internal_host(url)
+    try:
+        make_url(preferred)
+        if preferred != url:
+            logger.info(
+                "DATABASE_URL host rewrite %s -> %s",
+                make_url(url).host,
+                make_url(preferred).host,
+            )
+        return preferred
+    except Exception:
         return url
-    return "sqlite+aiosqlite:///./crm.db"
 
 
 def effective_database_url() -> str:
@@ -51,7 +82,6 @@ def effective_database_url() -> str:
 
 
 def _candidate_hosts(host: str | None) -> list[str]:
-    """Сначала внутреннее имя сервиса Amvera, потом TCP-хост, потом IP."""
     h = (host or "").strip()
     out: list[str] = []
     m = _AMVERA_TCP_HOST_RE.match(h)
@@ -62,6 +92,12 @@ def _candidate_hosts(host: str | None) -> list[str]:
     ip = _AMVERA_TCP_HOST_IP.get(h.lower())
     if ip:
         out.append(ip)
+    # если уже переписали на internal — добавим исходный tcp и ip из map по short name
+    if h and "." not in h:
+        for tcp_host, ip in _AMVERA_TCP_HOST_IP.items():
+            if tcp_host.startswith(h + "."):
+                out.append(tcp_host)
+                out.append(ip)
     seen: set[str] = set()
     uniq: list[str] = []
     for item in out:
@@ -71,15 +107,10 @@ def _candidate_hosts(host: str | None) -> list[str]:
     return uniq
 
 
-def _ssl_context():
-    ctx = ssl.create_default_context()
-    ctx.check_hostname = False
-    ctx.verify_mode = ssl.CERT_NONE
-    return ctx
-
-
 def _postgres_connect_args(url: str) -> dict:
-    """Amvera TCP отвечает по SSL; plaintext Startup висит до timeout."""
+    """SSL для удалённого PG. Внутренний Amvera-сервис может принять и plain — asyncpg
+    с ssl=context к нему обычно тоже ок (или сервер откажет быстро).
+    """
     args: dict = {"timeout": 8}
     try:
         parsed = make_url(url)
@@ -92,54 +123,14 @@ def _postgres_connect_args(url: str) -> dict:
     sslmode = q.get("sslmode") or q.get("ssl") or ""
     if sslmode in {"disable", "false", "0", "off"}:
         return args
-    args["ssl"] = _ssl_context()
+    # Для short-name (internal) не форсим SSL — иначе hang/ошибка на plain-only.
+    if "." not in host and "amvera" not in host:
+        return args
+    ctx = ssl.create_default_context()
+    ctx.check_hostname = False
+    ctx.verify_mode = ssl.CERT_NONE
+    args["ssl"] = ctx
     return args
-
-
-def _build_async_creator(url: str):
-    """asyncpg connect с перебором host (internal → tcp → ip) и ssl/plain."""
-    import asyncpg
-
-    parsed = make_url(url)
-    hosts = _candidate_hosts(parsed.host)
-    user = parsed.username
-    password = unquote(parsed.password) if parsed.password else None
-    database = parsed.database
-    port = int(parsed.port or 5432)
-    base_timeout = 8
-
-    async def _creator():
-        errors: list[str] = []
-        for host in hosts:
-            # Внутренний сервис часто без SSL; TCP-прокси — только SSL.
-            ssl_opts: list = [False, _ssl_context()]
-            if "amvera.tech" in host or host.replace(".", "").isdigit():
-                ssl_opts = [_ssl_context(), False]
-            for ssl_opt in ssl_opts:
-                mode = "ssl" if ssl_opt else "plain"
-                try:
-                    conn = await asyncpg.connect(
-                        host=host,
-                        port=port,
-                        user=user,
-                        password=password,
-                        database=database,
-                        timeout=base_timeout,
-                        ssl=ssl_opt if ssl_opt else False,
-                    )
-                    logger.info("postgres connected host=%s mode=%s", host, mode)
-                    return conn
-                except Exception as exc:  # noqa: BLE001
-                    errors.append(f"{host}/{mode}:{type(exc).__name__}")
-                    logger.warning(
-                        "postgres connect failed host=%s mode=%s err=%s",
-                        host,
-                        mode,
-                        type(exc).__name__,
-                    )
-        raise TimeoutError("postgres unreachable: " + "; ".join(errors[:8]))
-
-    return _creator
 
 
 def _engine_kwargs() -> dict:
@@ -152,7 +143,7 @@ def _engine_kwargs() -> dict:
                 "max_overflow": max(0, int(settings.db_max_overflow)),
                 "pool_timeout": max(1, int(settings.db_pool_timeout)),
                 "pool_recycle": max(60, int(settings.db_pool_recycle_seconds)),
-                "async_creator": _build_async_creator(url),
+                "connect_args": _postgres_connect_args(url),
             }
         )
     return kw
