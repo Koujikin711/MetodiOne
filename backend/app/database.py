@@ -34,11 +34,16 @@ def _effective_database_url() -> str:
         host = (parsed.host or "").lower()
         if host in _AMVERA_TCP_HOST_IP:
             # IP обходит сломанный DNS/hairpin к TCP-прокси; SSL уже без verify hostname.
-            url = parsed.set(host=_AMVERA_TCP_HOST_IP[host]).render_as_string(hide_password=False)
-            make_url(url)
+            try:
+                url = parsed.set(host=_AMVERA_TCP_HOST_IP[host]).render_as_string(
+                    hide_password=False,
+                )
+                make_url(url)
+            except Exception:
+                # Не валим старт API, если rewrite не удался.
+                pass
         return url
     return "sqlite+aiosqlite:///./crm.db"
-
 def effective_database_url() -> str:
     return _effective_database_url()
 
