@@ -5245,3 +5245,118 @@ async def _kpi_plan_osteopath_to_consultation_body(conn: AsyncConnection, databa
             text("INSERT INTO app_data_patches (name, applied_at) VALUES (:n, NOW())"),
             {"n": patch_name},
         )
+
+
+async def ensure_fix_samirchon_kpi_medicine_pipeline(
+    conn: AsyncConnection, database_url: str
+) -> None:
+    """One-shot: Абдуллозода Самирчон (lead 42700) → воронка медицины для KPI Курс 15.
+
+    Карточка была на воронке 8 (Удачно 162), а KPI медицины фильтрует pipeline_id=2.
+    Переносим на стадию «Удачно» (118) воронки 2, менеджер Мавлуда #20 без изменений.
+    """
+    import logging
+
+    log = logging.getLogger("crm.migrate")
+    try:
+        await _fix_samirchon_kpi_medicine_pipeline_body(conn, database_url)
+    except Exception as exc:  # noqa: BLE001
+        log.exception("fix_samirchon_kpi_medicine_pipeline failed (skipped): %s", exc)
+
+
+async def _fix_samirchon_kpi_medicine_pipeline_body(
+    conn: AsyncConnection, database_url: str
+) -> None:
+    low = database_url.lower()
+    sqlite = "sqlite" in low
+    if sqlite:
+        await conn.execute(
+            text(
+                """CREATE TABLE IF NOT EXISTS app_data_patches (
+                    name TEXT PRIMARY KEY,
+                    applied_at DATETIME
+                )"""
+            ),
+        )
+    else:
+        await conn.execute(
+            text(
+                """CREATE TABLE IF NOT EXISTS app_data_patches (
+                    name TEXT PRIMARY KEY,
+                    applied_at TIMESTAMPTZ
+                )"""
+            ),
+        )
+
+    patch_name = "fix_samirchon_kpi_medicine_pipeline_nov2026_v1"
+    existing = await conn.execute(
+        text("SELECT 1 FROM app_data_patches WHERE name = :n LIMIT 1"),
+        {"n": patch_name},
+    )
+    if existing.first() is not None:
+        return
+
+    medicine_success = await conn.execute(
+        text(
+            """
+            SELECT id FROM pipeline_stages
+            WHERE pipeline_id = 2 AND id = 118
+            LIMIT 1
+            """
+        ),
+    )
+    if medicine_success.first() is None:
+        return
+
+    lead_row = (
+        await conn.execute(
+            text(
+                """
+                SELECT id, status_id, manager_id
+                FROM leads
+                WHERE id = 42700
+                LIMIT 1
+                """
+            ),
+        )
+    ).mappings().first()
+    if lead_row is None:
+        if sqlite:
+            await conn.execute(
+                text("INSERT INTO app_data_patches (name, applied_at) VALUES (:n, CURRENT_TIMESTAMP)"),
+                {"n": patch_name},
+            )
+        else:
+            await conn.execute(
+                text("INSERT INTO app_data_patches (name, applied_at) VALUES (:n, NOW())"),
+                {"n": patch_name},
+            )
+        return
+
+    # Только если ещё на чужой воронке (status 162 = Удачно pipeline 8).
+    if int(lead_row["status_id"]) == 162:
+        await conn.execute(
+            text("UPDATE leads SET status_id = 118 WHERE id = 42700 AND status_id = 162"),
+        )
+
+    await conn.execute(
+        text(
+            """
+            UPDATE booking_appointments
+            SET pipeline_id = 2
+            WHERE lead_id = 42700
+              AND (pipeline_id IS NULL OR pipeline_id <> 2)
+            """
+        ),
+    )
+
+    if sqlite:
+        await conn.execute(
+            text("INSERT INTO app_data_patches (name, applied_at) VALUES (:n, CURRENT_TIMESTAMP)"),
+            {"n": patch_name},
+        )
+    else:
+        await conn.execute(
+            text("INSERT INTO app_data_patches (name, applied_at) VALUES (:n, NOW())"),
+            {"n": patch_name},
+        )
