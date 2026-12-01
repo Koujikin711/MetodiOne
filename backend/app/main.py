@@ -1143,7 +1143,7 @@ async def health_db():
     from sqlalchemy import text
     from sqlalchemy.engine.url import make_url as _make_url
 
-    from app.database import AsyncSessionLocal, effective_database_url
+    from app.database import AsyncSessionLocal, _candidate_hosts, effective_database_url
 
     url = effective_database_url()
     dialect = "sqlite" if "sqlite" in url.lower() else ("postgres" if "postgres" in url.lower() else "other")
@@ -1172,33 +1172,34 @@ async def health_db():
     if db_host and db_port and dialect == "postgres":
         import time as _time
 
-        # DNS
-        t0 = _time.perf_counter()
-        try:
-            infos = await asyncio.wait_for(
-                asyncio.get_running_loop().getaddrinfo(str(db_host), int(db_port), type=socket.SOCK_STREAM),
-                timeout=5.0,
-            )
-            net["dns_ms"] = f"{(_time.perf_counter() - t0) * 1000:.0f}"
-            net["dns_ip"] = str(infos[0][4][0]) if infos else ""
-        except Exception as exc:  # noqa: BLE001
-            net["dns"] = f"{type(exc).__name__}:{exc}"[:120]
-        # TCP
-        if "dns" not in net:
+        for probe_host in _candidate_hosts(str(db_host)):
+            key = probe_host.replace(".", "_")[:40]
+            t0 = _time.perf_counter()
+            try:
+                await asyncio.wait_for(
+                    asyncio.get_running_loop().getaddrinfo(
+                        probe_host, int(db_port), type=socket.SOCK_STREAM
+                    ),
+                    timeout=3.0,
+                )
+                net[f"dns_{key}_ms"] = f"{(_time.perf_counter() - t0) * 1000:.0f}"
+            except Exception as exc:  # noqa: BLE001
+                net[f"dns_{key}"] = f"{type(exc).__name__}"[:40]
+                continue
             t0 = _time.perf_counter()
             try:
                 _r, w = await asyncio.wait_for(
-                    asyncio.open_connection(str(db_host), int(db_port)),
-                    timeout=5.0,
+                    asyncio.open_connection(probe_host, int(db_port)),
+                    timeout=3.0,
                 )
-                net["tcp_ms"] = f"{(_time.perf_counter() - t0) * 1000:.0f}"
+                net[f"tcp_{key}_ms"] = f"{(_time.perf_counter() - t0) * 1000:.0f}"
                 w.close()
                 try:
                     await w.wait_closed()
                 except Exception:
                     pass
             except Exception as exc:  # noqa: BLE001
-                net["tcp"] = f"{type(exc).__name__}:{exc}"[:120]
+                net[f"tcp_{key}"] = f"{type(exc).__name__}"[:40]
 
     try:
         async with AsyncSessionLocal() as session:
