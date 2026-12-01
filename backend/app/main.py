@@ -50,6 +50,7 @@ from app.database_migrate import (
     ensure_kpi_plan_osteopath_to_consultation,
     ensure_fix_massage_osv_prepaid_aug2026,
     ensure_fix_kurs15_price_2000_to_1300,
+    ensure_fix_samirchon_kpi_medicine_pipeline,
     ensure_fix_redistribute_keep_booking_sellers,
     ensure_clinic_staff_roles,
     ensure_user_last_seen_at,
@@ -216,6 +217,7 @@ async def _run_startup_migrations_with_retry() -> None:
                 await ensure_kpi_plan_osteopath_to_consultation(conn, db_url)
                 await ensure_fix_massage_osv_prepaid_aug2026(conn, db_url)
                 await ensure_fix_kurs15_price_2000_to_1300(conn, db_url)
+                await ensure_fix_samirchon_kpi_medicine_pipeline(conn, db_url)
                 await ensure_fix_redistribute_keep_booking_sellers(conn, db_url)
                 await ensure_extra_services_tables(conn, db_url)
                 await ensure_curator_journal_tables(conn, db_url)
@@ -1139,6 +1141,7 @@ async def health():
 async def health_db():
     """Проверка БД без auth — диагностика Amvera 500 на /demo и /login."""
     from sqlalchemy import text
+    from sqlalchemy.engine.url import make_url as _make_url
 
     from app.database import AsyncSessionLocal, effective_database_url
 
@@ -1147,19 +1150,56 @@ async def health_db():
     db_host = None
     db_port = None
     db_name = None
+    configured_host = None
     try:
-        from sqlalchemy.engine.url import make_url as _make_url
         _parsed = _make_url(url)
         db_host = _parsed.host
-        db_port = int(_parsed.port) if _parsed.port else None
+        db_port = int(_parsed.port) if _parsed.port else 5432
         db_name = _parsed.database
     except Exception:
         pass
+    try:
+        configured_host = _make_url((settings.database_url or "").strip() or url).host
+    except Exception:
+        configured_host = db_host
     pool_status = ""
     try:
         pool_status = engine.sync_engine.pool.status()
     except Exception:
         pool_status = "unavailable"
+
+    net: dict[str, str] = {}
+    if db_host and db_port and dialect == "postgres":
+        import time as _time
+
+        # DNS
+        t0 = _time.perf_counter()
+        try:
+            infos = await asyncio.wait_for(
+                asyncio.get_running_loop().getaddrinfo(str(db_host), int(db_port), type=socket.SOCK_STREAM),
+                timeout=5.0,
+            )
+            net["dns_ms"] = f"{(_time.perf_counter() - t0) * 1000:.0f}"
+            net["dns_ip"] = str(infos[0][4][0]) if infos else ""
+        except Exception as exc:  # noqa: BLE001
+            net["dns"] = f"{type(exc).__name__}:{exc}"[:120]
+        # TCP
+        if "dns" not in net:
+            t0 = _time.perf_counter()
+            try:
+                _r, w = await asyncio.wait_for(
+                    asyncio.open_connection(str(db_host), int(db_port)),
+                    timeout=5.0,
+                )
+                net["tcp_ms"] = f"{(_time.perf_counter() - t0) * 1000:.0f}"
+                w.close()
+                try:
+                    await w.wait_closed()
+                except Exception:
+                    pass
+            except Exception as exc:  # noqa: BLE001
+                net["tcp"] = f"{type(exc).__name__}:{exc}"[:120]
+
     try:
         async with AsyncSessionLocal() as session:
             one = await session.scalar(text("SELECT 1"))
@@ -1168,11 +1208,13 @@ async def health_db():
             "status": "ok",
             "dialect": dialect,
             "host": db_host,
+            "configured_host": configured_host,
             "port": db_port,
             "database": db_name,
             "select_1": int(one or 0),
             "users": int(user_n or 0),
             "db_pool": pool_status,
+            "net": net,
             "build": settings.build_version,
         }
     except Exception as exc:  # noqa: BLE001
@@ -1186,9 +1228,11 @@ async def health_db():
                 "status": "error",
                 "dialect": dialect,
                 "host": db_host,
+                "configured_host": configured_host,
                 "port": db_port,
                 "database": db_name,
                 "db_pool": pool_status,
+                "net": net,
                 "error_type": exc.__class__.__name__,
                 "detail": raw,
                 "build": settings.build_version,

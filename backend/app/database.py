@@ -7,6 +7,12 @@ from sqlalchemy.engine.url import make_url
 from app.config import settings
 
 
+# Если DNS контейнера Amvera к *.tcp-*.amvera.tech зависает — коннект по IP.
+_AMVERA_TCP_HOST_IP = {
+    "metodione-oct-koujikin.tcp-mia0.amvera.tech": "84.75.220.186",
+}
+
+
 def _effective_database_url() -> str:
     url = (settings.database_url or "").strip()
     if url:
@@ -24,10 +30,14 @@ def _effective_database_url() -> str:
             url = "postgresql+asyncpg://" + url[len("postgresql://") :]
 
         # Validate early to fail with a clear error in logs.
-        make_url(url)
+        parsed = make_url(url)
+        host = (parsed.host or "").lower()
+        if host in _AMVERA_TCP_HOST_IP:
+            # IP обходит сломанный DNS/hairpin к TCP-прокси; SSL уже без verify hostname.
+            url = parsed.set(host=_AMVERA_TCP_HOST_IP[host]).render_as_string(hide_password=False)
+            make_url(url)
         return url
     return "sqlite+aiosqlite:///./crm.db"
-
 
 def effective_database_url() -> str:
     return _effective_database_url()
