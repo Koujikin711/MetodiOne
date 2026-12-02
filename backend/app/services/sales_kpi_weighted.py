@@ -29,6 +29,9 @@ from app.models import (
     UserRole,
 )
 
+# Кто получает KPI «продавца»: менеджеры и администратор клиники (тоже принимает и продаёт).
+KPI_SELLER_ROLES = (UserRole.manager, UserRole.administrator)
+
 MANUAL_SALE_MIN_PAID_RATIO = Decimal("0.25")
 # Отказ и возврат из факта выходят. Завершённая продажа остаётся.
 MANUAL_SALE_KPI_STATUSES = frozenset({"active", "completed"})
@@ -412,7 +415,7 @@ async def load_brought_paid_by_service(
         BookingAppointment.start_at < end,
         BookingAppointment.status.notin_(tuple(BOOKING_EXCLUDED_FROM_KPI_STATUSES)),
         BookingAppointment.paid_amount > 0,
-        User.role == UserRole.manager,
+        User.role.in_(KPI_SELLER_ROLES),
         or_(
             BookingAppointment.pipeline_id == pipeline_id,
             PipelineStage.pipeline_id == pipeline_id,
@@ -772,7 +775,7 @@ def _is_manager_role(role) -> bool:
     if role is None:
         return False
     value = getattr(role, "value", role)
-    return str(value) == UserRole.manager.value
+    return str(value) in {r.value for r in KPI_SELLER_ROLES}
 
 
 def brought_booking_manager_id(
@@ -1652,7 +1655,8 @@ async def load_manual_refunds_by_label(
 def manager_expr():
     """Кто получает факт онлайн-записи: только менеджер, который сам создал запись.
 
-    Админ и администратор могут поставить ответственным менеджера — в его KPI это не идёт.
+    Админ может поставить ответственным менеджера — в его KPI это не идёт; запись, созданная
+    администратором клиники, идёт в KPI самого администратора.
     """
     return BookingAppointment.created_by_user_id
 
@@ -1823,11 +1827,15 @@ async def load_managers(
     company_id: int,
     pipeline_id: int,
 ) -> list[tuple[int, str]]:
-    """Активные менеджеры воронки — блоки KPI создаются автоматически."""
+    """Активные менеджеры воронки + администраторы клиники — блоки KPI создаются автоматически.
+
+    Менеджер — по назначению на воронку. Администратор (ресепшн) тоже принимает и продаёт,
+    поэтому в блоке KPI он есть без назначения на воронку.
+    """
     rows = (
         await db.execute(
             select(User.id, User.full_name, User.email)
-            .join(
+            .outerjoin(
                 UserPipelineAssignment,
                 (UserPipelineAssignment.user_id == User.id)
                 & (UserPipelineAssignment.pipeline_id == pipeline_id)
@@ -1836,7 +1844,10 @@ async def load_managers(
             .where(
                 User.company_id == company_id,
                 User.is_active.is_(True),
-                User.role == UserRole.manager,
+                or_(
+                    (User.role == UserRole.manager) & UserPipelineAssignment.id.is_not(None),
+                    User.role == UserRole.administrator,
+                ),
             )
             .order_by(User.full_name.asc().nulls_last(), User.email.asc()),
         )
@@ -1868,7 +1879,7 @@ async def load_direction_facts_full_paid(
             .join(User, User.id == BookingAppointment.created_by_user_id)
             .where(
                 BookingAppointment.company_id == company_id,
-                User.role == UserRole.manager,
+                User.role.in_(KPI_SELLER_ROLES),
                 *booking_fact_filters(ym),
                 or_(
                     BookingAppointment.pipeline_id == pipeline_id,
@@ -1913,7 +1924,7 @@ async def load_specialist_facts_full_paid(
             .join(User, User.id == BookingAppointment.created_by_user_id)
             .where(
                 BookingAppointment.company_id == company_id,
-                User.role == UserRole.manager,
+                User.role.in_(KPI_SELLER_ROLES),
                 *booking_fact_filters(ym),
                 or_(
                     BookingAppointment.pipeline_id == pipeline_id,
@@ -2087,7 +2098,7 @@ async def load_booking_service_facts(
             .join(User, User.id == BookingAppointment.created_by_user_id)
             .where(
                 BookingAppointment.company_id == company_id,
-                User.role == UserRole.manager,
+                User.role.in_(KPI_SELLER_ROLES),
                 *booking_fact_filters(ym),
                 or_(
                     BookingAppointment.pipeline_id == pipeline_id,

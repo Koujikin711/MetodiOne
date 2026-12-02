@@ -91,6 +91,9 @@ def _fot_advances(rows, by_id: dict[int, User], name_to_id: dict[str, int]) -> d
     for row in rows:
         article = (row.article or "").casefold()
         brief = (row.brief_category or "").casefold()
+        if "возврат" in brief:
+            # Возврат клиенту — не аванс сотруднику, даже если выбрана статья ФОТ.
+            continue
         if "фот" not in article and "зарплат" not in brief and "зарплат" not in article:
             continue
         amount = Decimal(str(row.expense or 0))

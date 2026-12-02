@@ -269,12 +269,13 @@ export function OnlineBookingPage() {
   const canMarkAttendance = canEditBooking && currentRole !== "manager";
   const canEditDirectionStreams =
     currentRole === "owner" || currentRole === "admin" || currentRole === "administrator";
-  /** Возврат оплаты: admin / administrator / owner. */
+  /** Возврат оплаты: admin / administrator / owner / бухгалтер. */
   const canRefundBooking =
     currentRole === "owner" ||
     currentRole === "super_owner" ||
     currentRole === "admin" ||
-    currentRole === "administrator";
+    currentRole === "administrator" ||
+    currentRole === "accountant";
   /** Админ клиники / владелец: стоимость из формы — факт; KPI только подсказка. */
   const canOverrideKpiPrice =
     currentRole === "admin" ||
@@ -2808,7 +2809,17 @@ export function OnlineBookingPage() {
                 </div>
               ) : (
                 <div className="flex items-start justify-between gap-2">
-                  <p className="booking-appt-detail-modal__name">{apptDetail.patient_name}</p>
+                  <div className="min-w-0">
+                    <p className="booking-appt-detail-modal__name">{apptDetail.patient_name}</p>
+                    {isAccountant && (apptDetail.patient_phone || "").trim() ? (
+                      <p className="mt-0.5 text-sm tabular-nums">
+                        <span className="mo-muted">Телефон: </span>
+                        <a href={`tel:${(apptDetail.patient_phone || "").replace(/[^\d+]/g, "")}`} className="underline">
+                          {apptDetail.patient_phone}
+                        </a>
+                      </p>
+                    ) : null}
+                  </div>
                   {canEditBooking ? (
                     <button
                       type="button"

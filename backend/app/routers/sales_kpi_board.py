@@ -103,7 +103,9 @@ from app.schemas.sales_kpi import (
     SalesKpiWeightedPlanOut,
     SalesKpiWeightedPlanPut,
 )
+from app.models.finance_osv import osv_row_counts_in_books, osv_row_is_refund
 from app.services.sales_kpi_weighted import (
+    KPI_SELLER_ROLES,
     manual_sale_counts_in_kpi,
     _labels_same_service,
     _manual_sale_fio_product_kinds,
@@ -2045,9 +2047,12 @@ async def create_manual_sale(
         raise HTTPException(status_code=400, detail="Этот продукт берётся из онлайн-записи, не из формы курса/протокола")
 
     manager = await db.get(User, body.manager_user_id)
-    if manager is None or manager.company_id != company_id or manager.role != UserRole.manager:
+    if manager is None or manager.company_id != company_id or manager.role not in KPI_SELLER_ROLES:
         raise HTTPException(status_code=400, detail="Укажите менеджера компании")
-    if not await _is_user_assigned_pipeline(db, company_id, body.manager_user_id, body.pipeline_id):
+    # Администратор клиники — продавец без назначения на воронку.
+    if manager.role == UserRole.manager and not await _is_user_assigned_pipeline(
+        db, company_id, body.manager_user_id, body.pipeline_id
+    ):
         raise HTTPException(status_code=400, detail="Менеджер не назначен на воронку")
 
     if body.paid_amount > body.service_amount:
@@ -2926,7 +2931,7 @@ async def patch_manual_sale_manager(
         manager is None
         or manager.company_id != company_id
         or not manager.is_active
-        or manager.role != UserRole.manager
+        or manager.role not in KPI_SELLER_ROLES
     ):
         detail = (
             "Менеджер карточки уже не работает. Выберите нового в списке."
@@ -4328,7 +4333,8 @@ async def company_report(
         await db.execute(
             select(FinanceOsvRow.expense, FinanceOsvRow.external_key).where(
                 FinanceOsvRow.company_id == company_id,
-                FinanceOsvRow.source == "booking_refund",
+                osv_row_is_refund(),
+                osv_row_counts_in_books(),
                 FinanceOsvRow.txn_date >= ym_day_from,
                 FinanceOsvRow.txn_date <= ym_day_to,
             )

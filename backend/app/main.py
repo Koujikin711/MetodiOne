@@ -51,6 +51,8 @@ from app.database_migrate import (
     ensure_fix_massage_osv_prepaid_aug2026,
     ensure_fix_kurs15_price_2000_to_1300,
     ensure_fix_samirchon_kpi_medicine_pipeline,
+    ensure_booking_refund_brief_category,
+    ensure_move_booking_leads_to_medicine_pipeline,
     ensure_fix_redistribute_keep_booking_sellers,
     ensure_clinic_staff_roles,
     ensure_user_last_seen_at,
@@ -218,6 +220,8 @@ async def _run_startup_migrations_with_retry() -> None:
                 await ensure_fix_massage_osv_prepaid_aug2026(conn, db_url)
                 await ensure_fix_kurs15_price_2000_to_1300(conn, db_url)
                 await ensure_fix_samirchon_kpi_medicine_pipeline(conn, db_url)
+                await ensure_move_booking_leads_to_medicine_pipeline(conn, db_url)
+                await ensure_booking_refund_brief_category(conn, db_url)
                 await ensure_fix_redistribute_keep_booking_sellers(conn, db_url)
                 await ensure_extra_services_tables(conn, db_url)
                 await ensure_curator_journal_tables(conn, db_url)

@@ -5360,3 +5360,127 @@ async def _fix_samirchon_kpi_medicine_pipeline_body(
             text("INSERT INTO app_data_patches (name, applied_at) VALUES (:n, NOW())"),
             {"n": patch_name},
         )
+
+
+async def ensure_move_booking_leads_to_medicine_pipeline(
+    conn: AsyncConnection, database_url: str
+) -> None:
+    """One-shot: карточки из онлайн-записи, попавшие в воронку 8, → «Медицина» (воронка 2).
+
+    Причина: имя стадии «Запись» → «Удачно» искалось по всем воронкам, взялась стадия 162.
+    Стадия переносится по имени (Удачно 162 → 118). Записи получают pipeline_id = 2.
+    Только если обе воронки одной компании.
+    """
+    import logging
+
+    log = logging.getLogger("crm.migrate")
+    try:
+        await _move_booking_leads_to_medicine_pipeline_body(conn, database_url)
+    except Exception as exc:  # noqa: BLE001
+        log.exception("move_booking_leads_to_medicine_pipeline failed (skipped): %s", exc)
+
+
+async def _move_booking_leads_to_medicine_pipeline_body(
+    conn: AsyncConnection, database_url: str
+) -> None:
+    sqlite = "sqlite" in database_url.lower()
+    stamp = "CURRENT_TIMESTAMP" if sqlite else "NOW()"
+    await conn.execute(
+        text(
+            "CREATE TABLE IF NOT EXISTS app_data_patches (name TEXT PRIMARY KEY, applied_at %s)"
+            % ("DATETIME" if sqlite else "TIMESTAMPTZ")
+        ),
+    )
+    patch_name = "move_booking_leads_to_medicine_pipeline_dec2026_v1"
+    if (
+        await conn.execute(
+            text("SELECT 1 FROM app_data_patches WHERE name = :n LIMIT 1"), {"n": patch_name}
+        )
+    ).first() is not None:
+        return
+
+    same_company = (
+        await conn.execute(
+            text(
+                """
+                SELECT 1 FROM pipelines a, pipelines b
+                WHERE a.id = 8 AND b.id = 2 AND a.company_id = b.company_id
+                LIMIT 1
+                """
+            ),
+        )
+    ).first()
+    if same_company is None:
+        return
+
+    # Сначала записи (по ещё не перенесённым карточкам), потом сами карточки.
+    await conn.execute(
+        text(
+            """
+            UPDATE booking_appointments
+            SET pipeline_id = 2
+            WHERE (pipeline_id = 8 OR lead_id IN (
+                    SELECT l.id FROM leads l
+                    JOIN pipeline_stages s ON s.id = l.status_id
+                    WHERE s.pipeline_id = 8))
+              AND (pipeline_id IS NULL OR pipeline_id <> 2)
+            """
+        ),
+    )
+    await conn.execute(
+        text(
+            """
+            UPDATE leads
+            SET status_id = (
+                SELECT t.id FROM pipeline_stages t
+                JOIN pipeline_stages s ON s.name = t.name
+                WHERE s.id = leads.status_id AND t.pipeline_id = 2
+                ORDER BY t.id LIMIT 1)
+            WHERE status_id IN (SELECT id FROM pipeline_stages WHERE pipeline_id = 8)
+              AND EXISTS (
+                SELECT 1 FROM pipeline_stages t
+                JOIN pipeline_stages s ON s.name = t.name
+                WHERE s.id = leads.status_id AND t.pipeline_id = 2)
+            """
+        ),
+    )
+    await conn.execute(
+        text(f"INSERT INTO app_data_patches (name, applied_at) VALUES (:n, {stamp})"),
+        {"n": patch_name},
+    )
+
+
+async def ensure_booking_refund_brief_category(conn: AsyncConnection, database_url: str) -> None:
+    """One-shot: возвраты из записи — в графу «Кратко» = «Возврат» (раньше «Выручка»)."""
+    import logging
+
+    log = logging.getLogger("crm.migrate")
+    try:
+        sqlite = "sqlite" in database_url.lower()
+        stamp = "CURRENT_TIMESTAMP" if sqlite else "NOW()"
+        await conn.execute(
+            text(
+                "CREATE TABLE IF NOT EXISTS app_data_patches (name TEXT PRIMARY KEY, applied_at %s)"
+                % ("DATETIME" if sqlite else "TIMESTAMPTZ")
+            ),
+        )
+        patch_name = "booking_refund_brief_category_dec2026_v1"
+        if (
+            await conn.execute(
+                text("SELECT 1 FROM app_data_patches WHERE name = :n LIMIT 1"), {"n": patch_name}
+            )
+        ).first() is not None:
+            return
+        await conn.execute(
+            text(
+                "UPDATE finance_osv_rows SET brief_category = 'Возврат' "
+                "WHERE source = 'booking_refund' AND (brief_category IS NULL OR brief_category <> 'Возврат')"
+            ),
+        )
+        await conn.execute(
+            text(f"INSERT INTO app_data_patches (name, applied_at) VALUES (:n, {stamp})"),
+            {"n": patch_name},
+        )
+    except Exception as exc:  # noqa: BLE001
+        log.exception("booking_refund_brief_category failed (skipped): %s", exc)
+

@@ -23,6 +23,7 @@ from app.services.booking_expert_sync import ensure_active_expert_booking_profil
 from app.services.google_sheets_osv_push import bank_label, booking_pay_key, push_pending_osv_rows, save_osv_movement
 from app.core.deps import CurrentCompanyId, CurrentUser
 from app.database import get_db
+from app.models.finance_osv import OSV_BRIEF_REFUND
 from app.models import (
     BookingAppointment,
     BookingDirection,
@@ -497,11 +498,14 @@ async def _booking_appointment_read(
     if pipeline_id is None and viewer is not None:
         pipeline_id = None
     phone_raw = a.patient_phone
-    phone_val, phone_display, can_view = (
-        await resolve_phone_fields(db, viewer, pipeline_id, phone_raw)
-        if viewer is not None
-        else (phone_raw, phone_raw, True)
-    )
+    if viewer is None:
+        phone_val, phone_display, can_view = phone_raw, phone_raw, True
+    elif viewer.role == UserRole.accountant:
+        # Бухгалтер: в карточке записи виден полный номер (сверка оплат и возвратов).
+        shown = (phone_raw or "").strip()
+        phone_val, phone_display, can_view = (shown or None), (shown or "—"), True
+    else:
+        phone_val, phone_display, can_view = await resolve_phone_fields(db, viewer, pipeline_id, phone_raw)
     if referred_by_name_override is not None or getattr(a, "referred_by_user_id", None) is None:
         ref_name = referred_by_name_override
     else:
@@ -838,6 +842,21 @@ def _assert_slot_in_specialist_schedule(s: BookingSpecialist, start_at: datetime
                 f"({settings.booking_timezone})"
             ),
         )
+
+
+async def _default_booking_pipeline_id(db: AsyncSession, *, company_id: int) -> int | None:
+    """Воронка для новой карточки из записи: «Медицина» компании, иначе первая по id."""
+    pipes = (
+        await db.execute(
+            select(Pipeline.id, Pipeline.name)
+            .where(Pipeline.company_id == company_id)
+            .order_by(Pipeline.id.asc()),
+        )
+    ).all()
+    for pid, name in pipes:
+        if "медицин" in (name or "").casefold():
+            return int(pid)
+    return int(pipes[0][0]) if pipes else None
 
 
 async def _stage_id_by_name(db: AsyncSession, name: str, pipeline_id: int | None = None) -> int | None:
@@ -1767,6 +1786,9 @@ async def _upsert_lead_for_appointment(
         stage = await db.get(PipelineStage, stage_id)
         if stage is None or stage.pipeline_id != lead_pipeline_id:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Стадия не относится к выбранной воронке")
+    if stage_id is None and lead_pipeline_id is None:
+        # Без воронки в запросе — воронка «Медицина» этой компании, а не любая стадия по имени.
+        lead_pipeline_id = await _default_booking_pipeline_id(db, company_id=company_id)
     if stage_id is None and lead_pipeline_id is not None:
         stage_id = await resolve_new_lead_stage_id(
             db,
@@ -3472,10 +3494,11 @@ async def refund_appointment(
         UserRole.super_owner,
         UserRole.admin,
         UserRole.administrator,
+        UserRole.accountant,
     ):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Возврат может оформить только администратор",
+            detail="Возврат может оформить администратор или бухгалтер",
         )
 
     appt = await db.get(BookingAppointment, appointment_id)
@@ -3526,7 +3549,7 @@ async def refund_appointment(
             product_service="Возвраты",
             article="Поступления",
             detail_category="Медицина Возврат",
-            brief_category="Выручка",
+            brief_category=OSV_BRIEF_REFUND,
             source="booking_refund",
             external_key=refund_key,
         )

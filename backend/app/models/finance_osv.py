@@ -55,3 +55,17 @@ def osv_row_counts_in_books():
         FinanceOsvRow.expense_confirm.is_(None),
         FinanceOsvRow.expense_confirm == "confirmed",
     )
+
+
+# Графа «Кратко» для возвратов (справочник расходов: Расход / Зарплата / Возврат).
+OSV_BRIEF_REFUND = "Возврат"
+
+
+def osv_row_is_refund():
+    """Любой возврат в журнале: кнопка в записи (−сумма), либо строка «Возврат» в расходах."""
+    return or_(
+        FinanceOsvRow.source == "booking_refund",
+        FinanceOsvRow.expense < 0,
+        FinanceOsvRow.brief_category == OSV_BRIEF_REFUND,
+    )
+
