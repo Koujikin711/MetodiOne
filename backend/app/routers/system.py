@@ -245,6 +245,31 @@ class ArchiveEveningStatsRead(BaseModel):
     has_run: bool = False
 
 
+class ArchiveReactivateBody(BaseModel):
+    """Ручная раздача из Архива: каждому eligible-менеджеру по N лидов."""
+
+    leads_per_manager: int = Field(20, ge=1, le=100)
+
+
+class ArchiveManagerAssignRead(BaseModel):
+    manager_id: int
+    manager_name: str | None = None
+    quota: int
+    assigned: int
+
+
+class ArchiveReactivateResult(BaseModel):
+    assigned: int
+    leads_per_manager: int
+    managers_total: int
+    pool_needed: int
+    pool_available: int
+    batch_id: str | None = None
+    per_manager: list[ArchiveManagerAssignRead]
+    skipped_managers: list[ArchiveManagerAssignRead]
+    skip_reason: str | None = None
+
+
 @router.get("/archive-evening-stats", response_model=ArchiveEveningStatsRead)
 async def get_archive_evening_stats(
     db: Annotated[AsyncSession, Depends(get_db)],
@@ -258,4 +283,69 @@ async def get_archive_evening_stats(
 
     data = await get_latest_archive_evening_stats(db, company_id=company_id)
     return ArchiveEveningStatsRead(**data)
+
+
+@router.post("/archive-evening-reactivate", response_model=ArchiveReactivateResult)
+async def run_archive_evening_reactivate_now(
+    body: ArchiveReactivateBody,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    current_user: CurrentUser,
+    company_id: CurrentCompanyId,
+) -> ArchiveReactivateResult:
+    """
+    Разовая раздача из Архива → «Новый лид» каждому eligible-менеджеру.
+
+    Не зависит от дневного окна 09:00–11:59 и отметки «уже сегодня».
+    Учитывает accepts_new_leads, квоту 0, блок Манижи; force_quota=N всем остальным.
+    Фильтры пула: Архив, первое обращение ≥ 60 дней, cooldown 14 дней, не из Удачно/Отказ.
+    """
+    if current_user.role not in (UserRole.owner, UserRole.admin, UserRole.super_owner):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Только администратор")
+
+    from app.services.archive_evening_reactivate import (
+        mark_manual_archive_reactivate,
+        reactivate_company_archive_leads_report,
+    )
+
+    report = await reactivate_company_archive_leads_report(
+        db,
+        company_id=company_id,
+        leads_per_manager=int(body.leads_per_manager),
+        force_quota=int(body.leads_per_manager),
+        source="archive_manual",
+    )
+    await mark_manual_archive_reactivate(
+        db,
+        company_id=company_id,
+        user_id=int(current_user.id),
+        report=report,
+    )
+    await db.commit()
+    return ArchiveReactivateResult(
+        assigned=report.assigned,
+        leads_per_manager=report.leads_per_manager,
+        managers_total=report.managers_total,
+        pool_needed=report.pool_needed,
+        pool_available=report.pool_available,
+        batch_id=report.batch_id,
+        per_manager=[
+            ArchiveManagerAssignRead(
+                manager_id=r.manager_id,
+                manager_name=r.manager_name,
+                quota=r.quota,
+                assigned=r.assigned,
+            )
+            for r in report.per_manager
+        ],
+        skipped_managers=[
+            ArchiveManagerAssignRead(
+                manager_id=r.manager_id,
+                manager_name=r.manager_name,
+                quota=r.quota,
+                assigned=r.assigned,
+            )
+            for r in report.skipped_managers
+        ],
+        skip_reason=report.skip_reason,
+    )
 

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import logging
 import uuid
+from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -41,11 +42,33 @@ REACTIVATION_COOLDOWN_DAYS = 14
 REACTIVATE_HOUR_START = 9  # booking_timezone, inclusive
 REACTIVATE_HOUR_END = 11  # inclusive → 09:00–11:59
 AUDIT_ACTION = "archive_evening_reactivate_done"
+MANUAL_AUDIT_ACTION = "archive_manual_reactivate"
 # Разово 6.11.2026: по 30 архивных лидов, сверх обычной дневной шестёрки.
 ARCHIVE_BURST_DAY = date(2026, 11, 6)
 ARCHIVE_BURST_PER_MANAGER = 30
 ARCHIVE_BURST_ACTION = "archive_reactivate_burst_2026-11-06"
 _BATCH = 2000
+
+
+@dataclass
+class ManagerAssignRow:
+    manager_id: int
+    manager_name: str | None
+    quota: int
+    assigned: int
+
+
+@dataclass
+class ArchiveReactivateReport:
+    assigned: int = 0
+    leads_per_manager: int = LEADS_PER_MANAGER
+    managers_total: int = 0
+    pool_needed: int = 0
+    pool_available: int = 0
+    batch_id: str | None = None
+    per_manager: list[ManagerAssignRow] = field(default_factory=list)
+    skipped_managers: list[ManagerAssignRow] = field(default_factory=list)
+    skip_reason: str | None = None
 
 
 def _tz() -> ZoneInfo:
@@ -238,18 +261,31 @@ async def list_company_manager_quotas(
     return out
 
 
-async def reactivate_company_archive_leads(
+async def _manager_names_map(db: AsyncSession, manager_ids: list[int]) -> dict[int, str | None]:
+    if not manager_ids:
+        return {}
+    rows = (
+        await db.execute(select(User.id, User.full_name).where(User.id.in_(manager_ids)))
+    ).all()
+    return {int(r[0]): (str(r[1]) if r[1] else None) for r in rows}
+
+
+async def reactivate_company_archive_leads_report(
     db: AsyncSession,
     *,
     company_id: int,
     now: datetime | None = None,
     leads_per_manager: int = LEADS_PER_MANAGER,
     force_quota: int | None = None,
-) -> int:
-    """Раздаёт архив по менеджерам компании. Возвращает число назначенных лидов."""
+    source: str = "archive_evening",
+) -> ArchiveReactivateReport:
+    """Раздаёт архив по менеджерам; возвращает детальный отчёт по квотам."""
     clock = now or datetime.now(UTC)
     if clock.tzinfo is None:
         clock = clock.replace(tzinfo=UTC)
+
+    effective_per = int(force_quota) if force_quota is not None else int(leads_per_manager)
+    report = ArchiveReactivateReport(leads_per_manager=max(1, effective_per))
 
     managers = await list_company_manager_quotas(
         db,
@@ -257,18 +293,32 @@ async def reactivate_company_archive_leads(
         default_quota=leads_per_manager,
         force_quota=force_quota,
     )
+    report.managers_total = len(managers)
+    names = await _manager_names_map(db, [mid for mid, _ in managers])
     if not managers:
-        return 0
+        report.skip_reason = "no_eligible_managers"
+        return report
 
     archive_ids = await _archive_stage_ids_for_company(db, company_id=company_id)
     if not archive_ids:
-        return 0
+        report.skip_reason = "no_archive_stage"
+        report.skipped_managers = [
+            ManagerAssignRow(manager_id=mid, manager_name=names.get(mid), quota=q, assigned=0)
+            for mid, q in managers
+        ]
+        return report
 
     new_by_pipe = await _new_stage_id_by_pipeline(db, company_id=company_id)
     if not new_by_pipe:
-        return 0
+        report.skip_reason = "no_new_lead_stage"
+        report.skipped_managers = [
+            ManagerAssignRow(manager_id=mid, manager_name=names.get(mid), quota=q, assigned=0)
+            for mid, q in managers
+        ]
+        return report
 
     need = sum(q for _, q in managers)
+    report.pool_needed = need
     pool = await _pick_archive_pool(
         db,
         company_id=company_id,
@@ -276,8 +326,14 @@ async def reactivate_company_archive_leads(
         need=need,
         now=clock,
     )
+    report.pool_available = len(pool)
     if not pool:
-        return 0
+        report.skip_reason = "empty_archive_pool"
+        report.skipped_managers = [
+            ManagerAssignRow(manager_id=mid, manager_name=names.get(mid), quota=q, assigned=0)
+            for mid, q in managers
+        ]
+        return report
 
     # status_id → pipeline_id cache
     stage_pipe: dict[int, int] = {}
@@ -288,13 +344,13 @@ async def reactivate_company_archive_leads(
                 stage_pipe[sid] = int(pid)
 
     batch_id = uuid.uuid4().hex[:12]
+    report.batch_id = batch_id
     assigned = 0
     cursor = 0
     for mid, quota in managers:
         chunk = pool[cursor : cursor + quota]
         cursor += quota
-        if not chunk:
-            break
+        got = 0
         for lead_id, status_id in chunk:
             pipe_id = stage_pipe.get(status_id)
             new_sid = new_by_pipe.get(pipe_id) if pipe_id is not None else None
@@ -315,14 +371,86 @@ async def reactivate_company_archive_leads(
                     entity_type="lead",
                     entity_id=lead_id,
                     action="manager_reassigned",
-                    details=f"batch_id={batch_id};source=archive_evening;manager_id={mid};quota={quota}",
+                    details=(
+                        f"batch_id={batch_id};source={source};manager_id={mid};quota={quota}"
+                    ),
                     user_id=None,
                 ),
             )
             assigned += 1
+            got += 1
+        row = ManagerAssignRow(
+            manager_id=int(mid),
+            manager_name=names.get(mid),
+            quota=int(quota),
+            assigned=got,
+        )
+        if got > 0:
+            report.per_manager.append(row)
+        else:
+            report.skipped_managers.append(row)
 
+    report.assigned = assigned
+    if assigned < need and report.skip_reason is None:
+        report.skip_reason = "pool_exhausted"
     await db.flush()
-    return assigned
+    return report
+
+
+async def reactivate_company_archive_leads(
+    db: AsyncSession,
+    *,
+    company_id: int,
+    now: datetime | None = None,
+    leads_per_manager: int = LEADS_PER_MANAGER,
+    force_quota: int | None = None,
+) -> int:
+    """Раздаёт архив по менеджерам компании. Возвращает число назначенных лидов."""
+    report = await reactivate_company_archive_leads_report(
+        db,
+        company_id=company_id,
+        now=now,
+        leads_per_manager=leads_per_manager,
+        force_quota=force_quota,
+    )
+    return int(report.assigned)
+
+
+async def mark_manual_archive_reactivate(
+    db: AsyncSession,
+    *,
+    company_id: int,
+    user_id: int | None,
+    report: ArchiveReactivateReport,
+) -> None:
+    """Аудит ручной раздачи + обновление админ-метки статистики."""
+    local = _local_now()
+    day_key = local.strftime("%Y-%m-%d")
+    details = (
+        f"day={day_key};managers={report.managers_total};assigned={report.assigned};"
+        f"per={report.leads_per_manager};batch_id={report.batch_id or '-'};source=manual"
+    )
+    db.add(
+        SystemAuditEvent(
+            company_id=company_id,
+            entity_type="company",
+            entity_id=company_id,
+            action=MANUAL_AUDIT_ACTION,
+            details=details,
+            user_id=user_id,
+        ),
+    )
+    db.add(
+        SystemAuditEvent(
+            company_id=company_id,
+            entity_type="company",
+            entity_id=company_id,
+            action="archive_evening_reactivate_stats",
+            details=f"day={day_key};managers={report.managers_total};assigned={report.assigned}",
+            user_id=user_id,
+        ),
+    )
+    await db.flush()
 
 
 async def get_latest_archive_evening_stats(
