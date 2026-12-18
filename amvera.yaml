@@ -4,8 +4,11 @@ meta:
   toolchain:
     name: docker
     version: latest
-build: {}
+# Amvera Docker builds temporarily disabled (Harbor). Push a prebuilt public image instead.
+build:
+  skip: yes
 run:
+  image: ghcr.io/koujikin711/metodione:latest
   containerPort: 8000
   servicePort: 80
   persistenceMount: /app/data
