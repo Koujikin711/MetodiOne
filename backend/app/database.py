@@ -11,14 +11,17 @@ from app.config import settings
 logger = logging.getLogger("crm.db")
 
 # Amvera CNPG: из приложения в том же/другом проекте — внутренний rw-сервис, не *.tcp-*.
-# Инфо metodione-oct: «доменное имя» = cnpg-metodione-oct-rw
+# Docs: cnpg-<project_slug>-rw; Domains tab may also show amvera-<user>-cnpg-<slug>-rw.
 _AMVERA_TCP_TO_INTERNAL = {
     "metodione-oct-koujikin.tcp-mia0.amvera.tech": "cnpg-metodione-oct-rw",
+    "metodione-db-metoditj.tcp-mia0.amvera.tech": "cnpg-metodione-db-rw",
+    "amvera-metoditj-cnpg-metodione-db-rw": "cnpg-metodione-db-rw",
 }
 _AMVERA_TCP_HOST_RE = re.compile(
     r"^([a-z0-9-]+)\.tcp-[a-z0-9]+\.amvera\.tech$",
     re.IGNORECASE,
 )
+_AMVERA_OWNER_SUFFIXES = ("-koujikin", "-metoditj")
 
 
 def _effective_database_url() -> str:
@@ -43,10 +46,12 @@ def _effective_database_url() -> str:
         if internal is None:
             m = _AMVERA_TCP_HOST_RE.match(host)
             if m:
-                # metodione-oct-koujikin.tcp-… → cnpg-metodione-oct-rw (без -koujikin)
+                # metodione-db-metoditj.tcp-… → cnpg-metodione-db-rw (strip owner suffix)
                 slug = m.group(1)
-                if slug.endswith("-koujikin"):
-                    slug = slug[: -len("-koujikin")]
+                for suffix in _AMVERA_OWNER_SUFFIXES:
+                    if slug.endswith(suffix):
+                        slug = slug[: -len(suffix)]
+                        break
                 internal = f"cnpg-{slug}-rw"
         if internal:
             try:
@@ -77,10 +82,12 @@ def _candidate_hosts(host: str | None) -> list[str]:
     if ".tcp-" in h.lower() and ".amvera.tech" in h.lower():
         short = h.split(".tcp-", 1)[0]
         out.append(short)
-        if short.endswith("-koujikin") and len(short) > len("-koujikin"):
-            base = short[: -len("-koujikin")]
-            out.append(base)
-            out.insert(0, f"cnpg-{base}-rw")
+        for suffix in _AMVERA_OWNER_SUFFIXES:
+            if short.endswith(suffix) and len(short) > len(suffix):
+                base = short[: -len(suffix)]
+                out.append(base)
+                out.insert(0, f"cnpg-{base}-rw")
+                break
     if h.startswith("cnpg-") and h.endswith("-rw"):
         out.append(h)
     seen: set[str] = set()
@@ -107,7 +114,11 @@ def _postgres_connect_args(url: str) -> dict:
     if sslmode in {"disable", "false", "0", "off"}:
         return args
     # CloudNativePG service внутри кластера Amvera — без SSL.
-    if host.startswith("cnpg-") or ("." not in host and "amvera" not in host):
+    if (
+        host.startswith("cnpg-")
+        or host.startswith("amvera-")
+        or ("." not in host and "amvera" not in host)
+    ):
         return args
     if ".tcp-" in host and "amvera.tech" in host:
         ctx = ssl.create_default_context()
