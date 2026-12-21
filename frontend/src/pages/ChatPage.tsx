@@ -761,7 +761,7 @@ export function ChatPage() {
       return apiFetch<ChatThreadBucketCounts>(`/api/chat/threads/bucket-counts?${p.toString()}`);
     },
     enabled: showManagerChatBuckets,
-    refetchInterval: tabVisible ? 20000 : false,
+    refetchInterval: tabVisible ? 60_000 : false,
     refetchOnWindowFocus: false,
   });
 
@@ -797,7 +797,7 @@ export function ChatPage() {
       if (lastPage.length < THREADS_PAGE_SIZE) return undefined;
       return Number(lastPageParam) + lastPage.length;
     },
-    refetchInterval: tabVisible ? 20000 : false,
+    refetchInterval: tabVisible ? 60_000 : false,
     refetchOnWindowFocus: false,
     refetchOnReconnect: true,
     placeholderData: (prev) => prev,
@@ -1042,7 +1042,7 @@ export function ChatPage() {
     enabled: !!threadId,
     staleTime: 4_000,
     retry: 1,
-    refetchInterval: tabVisible && threadId ? 12_000 : false,
+    refetchInterval: tabVisible && threadId ? 30_000 : false,
     refetchOnWindowFocus: false,
     refetchOnReconnect: true,
   });
