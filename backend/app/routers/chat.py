@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import mimetypes
+import time
 from datetime import UTC, datetime
 from typing import Annotated, Literal
 from zoneinfo import ZoneInfo
@@ -1053,6 +1054,11 @@ async def chat_websocket(websocket: WebSocket, token: str = Query(..., min_lengt
         return
 
 
+_BUCKET_COUNTS_CACHE_TTL_SEC = 30.0
+_BUCKET_COUNTS_CACHE_MAX = 256
+_bucket_counts_cache: dict[tuple[int, int, str, str, str], tuple[float, ChatThreadBucketCounts]] = {}
+
+
 @router.get("/threads/bucket-counts", response_model=ChatThreadBucketCounts)
 async def thread_bucket_counts(
     db: Annotated[AsyncSession, Depends(get_db)],
@@ -1068,6 +1074,13 @@ async def thread_bucket_counts(
     """Счётчики для вкладок чат-воронки (менеджер / админ / владелец)."""
     if current_user.role not in (UserRole.manager, UserRole.admin, UserRole.owner, UserRole.accountant):
         return ChatThreadBucketCounts()
+    term = (q or "").strip()
+    cache_key = (company_id, current_user.id, current_user.role.value, term, year_month or "")
+    now_mono = time.monotonic()
+    cached = _bucket_counts_cache.get(cache_key)
+    if cached is not None and (now_mono - cached[0]) < _BUCKET_COUNTS_CACHE_TTL_SEC:
+        return cached[1].model_copy(deep=True)
+
     if current_user.role == UserRole.owner:
         allowed = {
             int(r[0])
@@ -1080,7 +1093,6 @@ async def thread_bucket_counts(
     if not allowed:
         return ChatThreadBucketCounts()
     # Не создаём stubs на каждый poll счётчиков — только в list_threads(awaiting_reply).
-    term = (q or "").strip()
     last_direction_sq = ChatThread.last_message_direction
     base = (
         select(func.count(ChatThread.id))
@@ -1099,30 +1111,42 @@ async def thread_bucket_counts(
     if term:
         base = _apply_thread_search(base, term=term)
 
-    # Стадии одним GROUP BY. «Ждут ответа» отдельно. Нижнее «Не ответили» больше не считается.
+    # Стадии и «Ждут ответа» одним GROUP BY (логика та же, что в _apply_manager_thread_bucket / awaiting_reply).
+    empty_new_lead = and_(
+        or_(
+            PipelineStage.name.in_(
+                ("Новый лид", "Новый", "В обработке", "В работе", "В ожидании"),
+            ),
+            PipelineStage.name.is_(None),
+        ),
+        ~exists(select(ChatMessage.id).where(ChatMessage.thread_id == ChatThread.id)),
+    )
+    awaiting_cond = or_(last_direction_sq == "in", empty_new_lead)
+
     out = ChatThreadBucketCounts(list_mode="sales")
     stage_rows = (
         await db.execute(
-            base.with_only_columns(PipelineStage.name, func.count(ChatThread.id))
+            base.with_only_columns(
+                PipelineStage.name,
+                func.count(ChatThread.id),
+                func.coalesce(func.sum(case((awaiting_cond, 1), else_=0)), 0),
+            )
             .group_by(PipelineStage.name)
             .order_by(None)
         )
     ).all()
     name_to_key = {name: key for key, name in SALES_STAGE_KEYS}
-    for stage_name, cnt in stage_rows:
+    awaiting_total = 0
+    for stage_name, cnt, aw_cnt in stage_rows:
         key = name_to_key.get(str(stage_name or ""))
         if key:
             out.sales_stages[key] = int(cnt or 0)
+        awaiting_total += int(aw_cnt or 0)
+    out.awaiting_reply = awaiting_total
 
-    awaiting = _apply_manager_thread_bucket(
-        base,
-        bucket="awaiting_reply",
-        manager_id=current_user.id,
-        company_id=company_id,
-        last_direction_sq=last_direction_sq,
-        stage_key=None,
-    )
-    out.awaiting_reply = int((await db.execute(awaiting)).scalar_one() or 0)
+    if len(_bucket_counts_cache) >= _BUCKET_COUNTS_CACHE_MAX:
+        _bucket_counts_cache.clear()
+    _bucket_counts_cache[cache_key] = (time.monotonic(), out.model_copy(deep=True))
     return out
 
 
