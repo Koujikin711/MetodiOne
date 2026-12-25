@@ -92,20 +92,50 @@ async def _has_event(db: AsyncSession, *, entity_type: str, entity_id: int | Non
     return bool((await db.execute(q)).scalar())
 
 
-async def _active_green_integration_for_pipeline(db: AsyncSession, pipeline_id: int | None) -> Integration | None:
-    if pipeline_id is None:
-        return None
-    q = (
-        select(Integration)
-        .where(
-            Integration.provider == IntegrationProvider.green_api,
-            Integration.is_active.is_(True),
-            Integration.pipeline_id == pipeline_id,
+async def _active_green_integration_for_pipeline(
+    db: AsyncSession,
+    pipeline_id: int | None,
+    *,
+    also_pipeline_ids: list[int | None] | None = None,
+) -> Integration | None:
+    """Green API для подтверждения записи.
+
+    Сначала воронка лида/треда/записи; если WhatsApp висит на другой воронке
+    (клиника vs продажи) — любой активный GREEN API, как в чате.
+    """
+    prefer: list[int] = []
+    for raw in (pipeline_id, *(also_pipeline_ids or [])):
+        if raw is None:
+            continue
+        pid = int(raw)
+        if pid not in prefer:
+            prefer.append(pid)
+    if prefer:
+        row = (
+            await db.execute(
+                select(Integration)
+                .where(
+                    Integration.provider == IntegrationProvider.green_api,
+                    Integration.is_active.is_(True),
+                    Integration.pipeline_id.in_(prefer),
+                )
+                .order_by(Integration.id.desc())
+                .limit(1)
+            )
+        ).scalars().first()
+        if row is not None:
+            return row
+    return (
+        await db.execute(
+            select(Integration)
+            .where(
+                Integration.provider == IntegrationProvider.green_api,
+                Integration.is_active.is_(True),
+            )
+            .order_by(Integration.id.desc())
+            .limit(1)
         )
-        .order_by(Integration.id.desc())
-        .limit(1)
-    )
-    return (await db.execute(q)).scalars().first()
+    ).scalars().first()
 
 
 async def _thread_for_lead_green(db: AsyncSession, lead: Lead) -> ChatThread | None:
@@ -119,6 +149,32 @@ async def _thread_for_lead_green(db: AsyncSession, lead: Lead) -> ChatThread | N
         .limit(1)
     )
     return (await db.execute(q)).scalars().first()
+
+
+async def _thread_already_has_confirm_text(
+    db: AsyncSession,
+    *,
+    thread_id: int,
+    text: str,
+) -> bool:
+    """Тот же текст подтверждения уже в исходящих (ручная отправка из чата)."""
+    needle = (text or "").strip()
+    if not needle:
+        return False
+    row = (
+        await db.execute(
+            select(ChatMessage.id)
+            .where(
+                ChatMessage.thread_id == thread_id,
+                ChatMessage.direction == "out",
+                ChatMessage.delivery_status == "sent",
+                ChatMessage.text == needle,
+            )
+            .order_by(ChatMessage.id.desc())
+            .limit(1)
+        )
+    ).first()
+    return row is not None
 
 
 async def _log_outgoing_message(
@@ -287,10 +343,28 @@ async def send_booking_confirmation_if_needed(
         return False
     await db.refresh(lead, ["stage"])
     pipeline_id = lead.stage.pipeline_id if lead.stage else None
-    integ = await _active_green_integration_for_pipeline(db, pipeline_id)
-    if integ is None:
-        return False
     thread = await _thread_for_lead_green(db, lead)
+    appt_pipeline = getattr(appointment, "pipeline_id", None)
+    thread_pipeline = thread.pipeline_id if thread is not None else None
+    integ = await _active_green_integration_for_pipeline(
+        db,
+        pipeline_id,
+        also_pipeline_ids=[appt_pipeline, thread_pipeline],
+    )
+    if integ is None:
+        await write_audit_event(
+            db,
+            entity_type="booking_appointment",
+            entity_id=appointment.id,
+            action="whatsapp_confirm_failed",
+            current_user=None,
+            details=(
+                f"send_failed=no_green_integration "
+                f"lead_pipeline={pipeline_id!r} appt_pipeline={appt_pipeline!r} "
+                f"thread_pipeline={thread_pipeline!r}"
+            ),
+        )
+        return False
     manager_name = await _booking_message_manager_name(db, appointment, lead)
     text = _render_template(
         _templates_from_integration_config(integ.config).get("confirm", _DEFAULT_TEMPLATES["confirm"]),
@@ -310,6 +384,17 @@ async def send_booking_confirmation_if_needed(
             details="send_failed=no_phone_or_chat_id",
         )
         return False
+    # Уже ушло вручную из чата — только зафиксировать, без дубля.
+    if thread is not None and await _thread_already_has_confirm_text(db, thread_id=int(thread.id), text=text):
+        await write_audit_event(
+            db,
+            entity_type="booking_appointment",
+            entity_id=appointment.id,
+            action="whatsapp_confirm_sent",
+            current_user=None,
+            details="already_in_chat",
+        )
+        return True
     ok, err, provider_id = send_green_text(integ.config or {}, chat_id, text)
     if thread is not None:
         await _log_outgoing_message(
@@ -384,10 +469,17 @@ async def run_whatsapp_reminder_tick(db: AsyncSession) -> int:
             continue
         await db.refresh(lead, ["stage"])
         pipeline_id = lead.stage.pipeline_id if lead.stage else None
-        integ = await _active_green_integration_for_pipeline(db, pipeline_id)
+        thread = await _thread_for_lead_green(db, lead)
+        integ = await _active_green_integration_for_pipeline(
+            db,
+            pipeline_id,
+            also_pipeline_ids=[
+                getattr(appt, "pipeline_id", None),
+                thread.pipeline_id if thread is not None else None,
+            ],
+        )
         if integ is None:
             continue
-        thread = await _thread_for_lead_green(db, lead)
         manager_name = await _booking_message_manager_name(db, appt, lead)
         text = _render_template(
             _templates_from_integration_config(integ.config).get(template_key, _DEFAULT_TEMPLATES[template_key]),

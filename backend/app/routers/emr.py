@@ -36,6 +36,7 @@ from app.schemas.emr import (
     EmrJourney,
     EmrSearchItem,
     EmrServiceChip,
+    EmrStageMark,
     EmrTodo,
     EmrVisit,
 )
@@ -45,6 +46,7 @@ from app.services.emr_chart import (
     build_service_chips,
     complaint_label,
     derive_stages,
+    mark_chart_stages,
     format_complaint_value,
     visit_kind,
     visit_status_label,
@@ -384,6 +386,18 @@ async def emr_chart(
         todos=todos,
         stages=stages,
         current_stage=current_stage,
+        stage_marks=[
+            EmrStageMark(**row)
+            for row in mark_chart_stages(
+                (
+                    (v.start_at, v.status_code, v.direction_name, v.service_title, v.kind)
+                    for v in visits
+                ),
+                course_15_status=c15,
+                membership_flow=membership_flow,
+                membership_joined_on=membership_joined,
+            )
+        ],
         documents=await _lead_documents(db, company_id=company_id, lead_id=lead_id),
     )
 

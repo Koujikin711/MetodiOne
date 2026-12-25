@@ -246,6 +246,30 @@ function paymentWarnLabel(m: Membership): string | null {
   return `Оплата до ${formatRuDate(m.payment_period_ends_on)} · ${left} дн.`;
 }
 
+function PaymentWarnBanner({ people }: { people: Membership[] }) {
+  const [open, setOpen] = useState(false);
+  if (!people.length) return null;
+  const extra = people.length > 2;
+  const visible = extra && !open ? people.slice(0, 2) : people;
+  return (
+    <div className="cj-pay-warn">
+      <div className="font-semibold">Срок оплаты заканчивается</div>
+      <ul className="mt-2 space-y-1">
+        {visible.map((p) => (
+          <li key={p.id}>
+            {p.display_name}: {paymentWarnLabel(p)}
+          </li>
+        ))}
+      </ul>
+      {extra ? (
+        <button type="button" className="cj-pay-warn-more" onClick={() => setOpen((v) => !v)}>
+          {open ? "Свернуть" : `Показать ещё ${people.length - 2}`}
+        </button>
+      ) : null}
+    </div>
+  );
+}
+
 function openPauseComment(m: Membership): string | null {
   const open = (m.pauses || []).find((pause) => !pause.ended_on);
   const text = open?.comment?.trim();
@@ -256,25 +280,31 @@ function programPeriodLabel(m: Membership): string | null {
   if (m.is_paused) return "Пауза";
   if (!m.program_status || m.program_days_remaining == null) return null;
   const dur = m.program_duration_days ?? 90;
-  if (m.program_status === "ended") {
-    return `Завершён · ${Math.abs(m.program_days_remaining)} дн. назад`;
-  }
-  if (m.program_status === "ending_soon") {
-    return `Осталось ${m.program_days_remaining} дн.`;
-  }
   const day = m.program_day_index != null ? Math.min(Math.max(m.program_day_index, 1), dur) : null;
-  return day != null ? `День ${day}/${dur}` : `${m.program_days_remaining} дн.`;
+  return day != null ? `${day}/${dur}` : `${Math.max(m.program_days_remaining, 0)} дн.`;
+}
+
+function EmrLink({ leadId }: { leadId: number | null }) {
+  if (!leadId) return null;
+  return (
+    <Link
+      to={`/medical-card/${leadId}`}
+      className="cj-emr-link"
+      title="Мед. карта"
+      onClick={(e) => e.stopPropagation()}
+    >
+      ЭМК
+    </Link>
+  );
 }
 
 function ProgramPeriodHint({ m }: { m: Membership }) {
   const label = programPeriodLabel(m);
   if (!label) return null;
   const tone =
-    m.program_status === "ended"
-      ? "is-ended"
-      : m.payment_warn || m.program_status === "ending_soon" || m.is_paused
-        ? "is-warn"
-        : "";
+    m.payment_warn || m.program_status === "ending_soon" || m.is_paused
+      ? "is-warn"
+      : "";
   const title = [
     m.program_started_on ? `Старт: ${formatRuDate(m.program_started_on)}` : null,
     m.program_expected_end_on ? `Ожид. конец: ${formatRuDate(m.program_expected_end_on)}` : null,
@@ -285,9 +315,9 @@ function ProgramPeriodHint({ m }: { m: Membership }) {
     .filter(Boolean)
     .join(" · ");
   return (
-    <div className={`cj-period-hint tabular-nums ${tone}`.trim()} title={title}>
+    <span className={`cj-period-hint tabular-nums ${tone}`.trim()} title={title}>
       {label}
-    </div>
+    </span>
   );
 }
 
@@ -809,20 +839,7 @@ export function CuratorJournalPage() {
         </div>
       ) : null}
 
-      {(monthQuery.data?.participants || []).some((p) => p.payment_warn) ? (
-        <div className="rounded-2xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-950 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-100">
-          <div className="font-semibold">Срок оплаты заканчивается</div>
-          <ul className="mt-2 space-y-1">
-            {(monthQuery.data?.participants || [])
-              .filter((p) => p.payment_warn)
-              .map((p) => (
-                <li key={p.id}>
-                  {p.display_name}: {paymentWarnLabel(p)}
-                </li>
-              ))}
-          </ul>
-        </div>
-      ) : null}
+      <PaymentWarnBanner people={(monthQuery.data?.participants || []).filter((p) => p.payment_warn)} />
 
       {summaryQuery.data ? (
         <div className="grid gap-2 rounded-2xl border border-[var(--mo-border)] bg-[var(--mo-surface)] p-4 sm:grid-cols-2 lg:grid-cols-4">
@@ -922,18 +939,9 @@ export function CuratorJournalPage() {
                         >
                           {p.display_name}
                         </button>
-                        {p.lead_id ? (
-                          <Link
-                            to={`/medical-card/${p.lead_id}`}
-                            className="cj-emr-link"
-                            title="Мед. карта"
-                            onClick={(e) => e.stopPropagation()}
-                          >
-                            ЭМК
-                          </Link>
-                        ) : null}
+                        <ProgramPeriodHint m={p} />
+                        <EmrLink leadId={p.lead_id} />
                       </div>
-                      <ProgramPeriodHint m={p} />
                       {paymentWarnLabel(p) ? (
                         <div className="cj-period-hint is-warn">{paymentWarnLabel(p)}</div>
                       ) : null}
@@ -1089,6 +1097,8 @@ export function CuratorJournalPage() {
                     >
                       {p.display_name}
                     </button>
+                    <ProgramPeriodHint m={p} />
+                    <EmrLink leadId={p.lead_id} />
                     {canRemoveFromList ? (
                       <button
                         type="button"
@@ -1101,7 +1111,6 @@ export function CuratorJournalPage() {
                       </button>
                     ) : null}
                   </div>
-                  <ProgramPeriodHint m={p} />
                   {paymentWarnLabel(p) ? (
                     <div className="cj-period-hint is-warn">{paymentWarnLabel(p)}</div>
                   ) : null}

@@ -2285,9 +2285,9 @@ export function KpiPage() {
                   <th>Оплачено</th>
                   <th>Долг</th>
                   <th className="print-omit">Оплата</th>
-          </tr>
-        </thead>
-        <tbody>
+                </tr>
+              </thead>
+              <tbody>
                 {filteredManualSales.map((s) => (
                   <tr key={s.id} className="border-b border-[var(--mo-border)]">
                     <td className="whitespace-nowrap tabular-nums">
@@ -2430,7 +2430,7 @@ export function KpiPage() {
                         />
                       </div>
                     </td>
-          </tr>
+                  </tr>
                 ))}
               </tbody>
             </table>
@@ -2908,7 +2908,7 @@ function SalesReportSection({
       <section className="mo-section px-4 py-3">
         <h2 className="text-[15px] font-semibold text-[var(--mo-text)]">Заработок · {data.year_month}</h2>
         <p className="mt-0.5 text-[11px] lux-caption">
-          Новых и Привёл — у кто открыл продажу KPI. В «Новых» только то, что уже в «Привёл»: Курс 15 / протокол — после полной оплаты; Курс — от мин. 5 000 / 3 000. Неполные в детализации серым «не в оплату», в шапку не входят. Неявка в записи не входит. Нажмите на «Новых» или «Привёл». Итого{" "}
+          Новых и Привёл — у кто открыл продажу KPI. Аванс и залог Курс 15 идут в «Привёл» в месяц оплаты, в «Новых» не считаются — там Курс 15 и протокол только после полной оплаты. Курс — от мин. 5 000 / 3 000. Протокол без полной цены и курс ниже мин. — серым «не в оплату», в шапку не входят. Неявка в записи не входит. Нажмите на «Новых» или «Привёл». Итого{" "}
           {formatMoney(num(data.total_earning))}
         </p>
       </section>
@@ -3059,7 +3059,7 @@ function SalesReportSection({
                   ) : (
                     <>
                       <p className="mb-2 text-[11px] mo-muted">
-                        Цена — за сколько продали. Оплачено — всего. Неполная (Курс 15 / Протокол) и ниже мин. (Курс) — строка есть, серым «не в оплату», в % не входит. Итого в шапке — только зачтённое.
+                        Цена — за сколько продали. Оплачено — всего. Аванс Курс 15 входит в «Привёл», в «Новых» — нет, пока цена не закрыта. Протокол без полной цены и курс ниже мин. — серым «не в оплату», в % не входят. Итого в шапке — только зачтённое.
                       </p>
                       <ul className="space-y-2 sm:hidden">
                         {detailQuery.data.rows.map((r, idx) => {

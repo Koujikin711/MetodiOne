@@ -346,7 +346,17 @@ def course_stage_credits_for_payments(
 
 
 def protocol_brought_waits_for_full_price(product_name: str | None) -> bool:
-    """Протокол и Курс 15: «Привёл» только после полной оплаты. Курс — после мин. 3к/5к, сумма как есть."""
+    """Протокол: «Привёл» только после полной оплаты.
+
+    Курс 15: аванс и залог идут в «Привёл» в месяц оплаты. Курс — после мин. 3к/5к.
+    """
+    from app.services.patient_ltv import classify_product_kind
+
+    return classify_product_kind(product_name) == "protocol"
+
+
+def new_sale_waits_for_full_price(product_name: str | None) -> bool:
+    """«Новых»: Курс 15 и протокол — только когда цена закрыта. Аванс в счётчик не входит."""
     from app.services.patient_ltv import classify_product_kind
 
     return classify_product_kind(product_name) in {"protocol", "course_15"}
@@ -357,7 +367,7 @@ def protocol_full_pay_credits_for_payments(
     service_amount,
     payments: list[tuple[datetime, Decimal, int]],
 ) -> list[tuple[datetime, int, Decimal]]:
-    """Протокол / Курс 15: пока цена не закрыта — 0. В месяц закрытия — вся накопленная сумма.
+    """Протокол: пока цена не закрыта — 0. В месяц закрытия — вся накопленная сумма.
 
     Частичные платежи прошлых месяцев не заходили в «Привёл»; при первой полной оплате
     они вместе с закрывающим платежом идут одним зачётом (напр. 400+2000+600 → 3000 в октябре).
@@ -465,7 +475,8 @@ async def load_brought_paid_detail(
     """Оплаты визитов месяца и число новых.
 
     Основной курс: в «Привёл» — оплата как есть после мин. 3к/5к.
-    Курс 15 и протокол / прочее: только после полной оплаты (gross ≥ цена).
+    Курс 15: аванс и залог идут в «Привёл», в «Новых» только после полной оплаты.
+    Протокол и прочее: только после полной оплаты (gross ≥ цена).
     Возврат вычитается в своём месяце.
     Менеджер — ответственный на визите, если это менеджер. Иначе тот, кто создал запись.
     """
@@ -569,13 +580,17 @@ async def load_brought_paid_detail(
         # Неявка: предоплата в кредиторке, не в «Привёл» / «Новых» менеджера.
         if booking_status_is_creditor_prepay(st):
             continue
-        # «Новых» только если сумма уже в «Привёл» (неполные Курс 15 / протокол /
-        # ниже мин. курса — видно в детализации серым, в счётчик шапки не входят).
+        # «Новых» — только полная цена Курс 15 / протокола и курс от минимума.
+        # Аванс Курс 15 в «Привёл» входит, в счётчик «Новых» нет.
         counted_new = False
         brought = Decimal("0.00")
         if kind == "main_course":
             brought = course_brought_from_gross(price, gross)
             counted_new = brought > 0
+        elif kind == "course_15":
+            # Аванс / залог идёт в «Привёл». В «Новых» — только полная цена.
+            brought = gross
+            counted_new = is_full_payment(price, gross)
         elif is_full_payment(service_amount, gross):
             brought = gross
             counted_new = True
@@ -1232,7 +1247,8 @@ async def load_manual_brought_by_label(
     """«Привёл» по ручным продажам.
 
     Основной курс: после мин. 3к/5к — фактические платежи месяца.
-    Курс 15 и протокол: в месяц первой полной оплаты — вся накопленная сумма (как Курс 15).
+    Курс 15: каждый аванс и залог — в «Привёл» месяца оплаты, без ожидания полной цены.
+    Протокол: в месяц первой полной оплаты — вся накопленная сумма.
     Зачёт — владельцу клиента (лид / ФИО в CRM → открывший), не чужому сборщику.
     """
     start, end = month_bounds(ym)
@@ -1553,7 +1569,7 @@ async def load_manual_new_sales_by_label(
         if is_main_course_product(str(name or "")):
             if course_brought_from_gross(service, paid) <= 0:
                 continue
-        elif protocol_brought_waits_for_full_price(str(name or "")):
+        elif new_sale_waits_for_full_price(str(name or "")):
             if not is_full_payment(service, paid):
                 continue
         out[(int(manager_id), label)] = out.get((int(manager_id), label), 0) + 1

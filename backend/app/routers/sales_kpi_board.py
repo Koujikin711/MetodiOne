@@ -162,6 +162,7 @@ from app.services.sales_kpi_weighted import (
     first_course_payment_at,
     parse_year_month,
     protocol_brought_waits_for_full_price,
+    new_sale_waits_for_full_price,
     service_direction_ids,
     shift_year_month,
     sum_service_facts_company,
@@ -1447,6 +1448,9 @@ async def _service_earning_detail(
                     if paid_at < start or paid_at >= end:
                         continue
                     brought_amt += credit
+            elif new_sale_waits_for_full_price(item.name):
+                # Курс 15: аванс и залог этого месяца идут в Привёл как есть.
+                brought_amt = month_paid_amt
             else:
                 for paid_at, amt, mid in payments:
                     if mid != manager_id:
@@ -1460,6 +1464,8 @@ async def _service_earning_detail(
                 month_paid_amt = paid
                 if is_main_course_product(item.name):
                     brought_amt = course_brought_from_gross(price, paid)
+                elif new_sale_waits_for_full_price(item.name) and not protocol_brought_waits_for_full_price(item.name):
+                    brought_amt = paid
                 elif protocol_brought_waits_for_full_price(item.name):
                     brought_amt = paid if is_full_payment(price, paid) else Decimal("0.00")
                 else:
@@ -1470,6 +1476,9 @@ async def _service_earning_detail(
                 continue
             if is_new and brought_amt <= 0 and month_paid_amt <= 0 and paid <= 0:
                 continue
+            # Аванс Курс 15 уже в Привёл. В «Новых» — только закрытая цена.
+            if new_sale_waits_for_full_price(item.name) and not is_full_payment(price, paid):
+                is_new = False
             if is_new:
                 if brought_amt > 0:
                     note = "открыт в месяце"
@@ -1540,7 +1549,17 @@ async def _service_earning_detail(
             )
             .order_by(BookingAppointment.start_at.desc())
         )
-        if named_dirs:
+        from app.services.booking_directions import is_course_like_direction_name
+
+        # «Курс 15» в названии услуги, а направление — кабинет врача: строка всё равно эта услуга.
+        if named_dirs and is_course_like_direction_name(item.name):
+            appt_q = appt_q.where(
+                or_(
+                    BookingAppointment.direction_id.in_(named_dirs),
+                    BookingAppointment.service_title.ilike(item.name),
+                )
+            )
+        elif named_dirs:
             appt_q = appt_q.where(BookingAppointment.direction_id.in_(named_dirs))
         appt_rows = (await db.execute(appt_q)).all()
         specs = {int(s) for s in specialist_ids} if specialist_ids else set()
@@ -1559,12 +1578,25 @@ async def _service_earning_detail(
             if specs and int(appt.specialist_id or 0) not in specs:
                 if (source_type or "") == "direction":
                     continue
-            if not _labels_same_service(dname, item.name) and int(appt.direction_id) not in named_dirs:
+            title_match = _labels_same_service(appt.service_title, item.name)
+            if (
+                not _labels_same_service(dname, item.name)
+                and int(appt.direction_id or 0) not in named_dirs
+                and not title_match
+            ):
                 continue
-            kind = classify_product_kind(str(dname or item.name or ""))
+            kind = classify_product_kind(str(appt.service_title or dname or item.name or ""))
             fk = fio_key(str(appt.patient_name or ""))
-            if fk and kind in {"main_course", "course_15", "protocol"} and (fk, kind) in kpi_fio_kinds:
-                # Уже есть KPI-продажа (Курбонзода Хусейн / хусейн) — запись не дублируем.
+            already_on_kpi = bool(fk) and any(
+                fio_key(r.client_name) == fk and r.source == "kpi" for r in rows
+            )
+            if (
+                fk
+                and kind in {"main_course", "course_15", "protocol"}
+                and (fk, kind) in kpi_fio_kinds
+                and already_on_kpi
+            ):
+                # Продажа KPI этого менеджера уже в списке — визит не дублируем.
                 continue
             price = Decimal(str(appt.service_amount or 0)).quantize(Decimal("0.01"))
             paid = Decimal(str(appt.paid_amount or 0)).quantize(Decimal("0.01"))
@@ -1572,9 +1604,14 @@ async def _service_earning_detail(
             is_no_show = str(appt.status or "") == "no_show"
             if is_main_course_product(item.name):
                 brought_amt = course_brought_from_gross(price, paid)
+            elif new_sale_waits_for_full_price(item.name) and not protocol_brought_waits_for_full_price(item.name):
+                brought_amt = paid
+                is_new = is_full_payment(price, paid)
             else:
-                # Курс 15 / протокол / прочее: в Привёл только полная оплата
+                # Протокол и прочее: в Привёл только полная оплата
                 brought_amt = paid if is_full_payment(price, paid) else Decimal("0.00")
+                if not is_full_payment(price, paid):
+                    is_new = False
             # Неявка с деньгами — строка есть, в зачёт Привёл не идёт.
             if is_no_show:
                 brought_amt = Decimal("0.00")
@@ -1604,7 +1641,7 @@ async def _service_earning_detail(
 
     # Курс 15 / протокол / Курс: перенос часто = 2–3 записи с одними 300.
     # Неполные по одному человеку — одна строка (свежая); если уже есть полная — неполные скрыть.
-    if is_main_course_product(item.name) or protocol_brought_waits_for_full_price(item.name):
+    if is_main_course_product(item.name) or new_sale_waits_for_full_price(item.name):
         credited_fios = {
             fk
             for r in rows

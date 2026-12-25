@@ -71,6 +71,13 @@ class EmrBirthUpdate(BaseModel):
     birth_date: date | None = None
 
 
+class EmrStageMark(BaseModel):
+    label: str
+    done: bool = False
+    current: bool = False
+    at: datetime | date | None = None
+
+
 class EmrChart(BaseModel):
     lead_id: int
     name: str
@@ -91,4 +98,5 @@ class EmrChart(BaseModel):
     todos: list[EmrTodo] = Field(default_factory=list)
     stages: list[str] = Field(default_factory=list)
     current_stage: str | None = None
+    stage_marks: list[EmrStageMark] = Field(default_factory=list)
     documents: list[EmrDocument] = Field(default_factory=list)

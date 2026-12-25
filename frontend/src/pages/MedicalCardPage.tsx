@@ -67,6 +67,7 @@ type EmrChart = {
   todos: { text: string; at: string | null }[];
   stages: string[];
   current_stage: string | null;
+  stage_marks?: { label: string; done: boolean; current: boolean; at: string | null }[];
   documents?: { title: string; source: string; at: string | null; href: string | null }[];
 };
 
@@ -114,22 +115,94 @@ function programValue(data: EmrChart): string {
   return "нет активной программы";
 }
 
-function displayStages(data: EmrChart): { stages: string[]; current: string | null } {
+type StageMark = { label: string; done: boolean; current: boolean; at: string | null };
+
+function visitText(v: EmrVisit): string {
+  return `${v.direction_name || ""} ${v.service_title || ""}`.toLowerCase();
+}
+
+function isCourse15Visit(v: EmrVisit): boolean {
+  return /курс\s*15|курси\s*15/.test(visitText(v));
+}
+
+function isExamVisit(v: EmrVisit): boolean {
+  return v.kind === "diag" || /обслед|ээг|диагност|q-?ээг|узи|анализ/.test(visitText(v));
+}
+
+function isFirstVisit(v: EmrVisit): boolean {
+  if (isCourse15Visit(v) || isExamVisit(v)) return false;
+  if (v.kind === "proc" || v.kind === "course" || v.kind === "diag") return false;
+  const text = visitText(v);
+  if (/влок|акупункт|массаж|\bтмс\b|остеопат/.test(text)) return false;
+  return /консульт|невролог|эндокрин|приём|прием|осмотр/.test(text);
+}
+
+function earliestCompleted(visits: EmrVisit[], pred: (v: EmrVisit) => boolean): string | null {
+  let best: string | null = null;
+  for (const v of visits) {
+    if (v.status_code !== "completed" || !pred(v)) continue;
+    if (!best || v.start_at < best) best = v.start_at;
+  }
+  return best;
+}
+
+function displayStages(data: EmrChart): StageMark[] {
+  if (data.stage_marks?.length) return data.stage_marks;
+
+  const firstAt = earliestCompleted(data.visits, isFirstVisit);
+  const examAt = earliestCompleted(data.visits, isExamVisit);
+  const courseAt = earliestCompleted(data.visits, isCourse15Visit);
   const flow = data.journey.membership_flow || "";
+  const onMain = /основн/i.test(flow);
   const c15 = data.journey.course_15_status;
-  if (/основн/i.test(flow)) {
+  const courseDone = Boolean(courseAt) || c15 === "active" || c15 === "completed";
+
+  let labels: string[];
+  let current: string | null;
+  if (onMain) {
+    labels = ["1-й приём", "Обследования", "Курс 15", "Основной курс"];
+    current = "Основной курс";
+  } else if (c15 === "active") {
+    labels = ["1-й приём", "Обследования", "Курс 15", "Заключение"];
+    current = "Курс 15";
+  } else if (c15 === "completed") {
+    labels = ["1-й приём", "Обследования", "Курс 15", "Заключение"];
+    current = "Заключение";
+  } else if (examAt) {
+    labels = ["1-й приём", "Обследования", "Курс 15", "Заключение"];
+    current = "Обследования";
+  } else if (firstAt) {
+    labels = ["1-й приём", "Обследования", "Курс 15", "Заключение"];
+    current = "1-й приём";
+  } else {
+    labels = data.stages.length ? data.stages : ["1-й приём", "Обследования", "Курс 15", "Заключение"];
+    current = data.current_stage;
+  }
+
+  const atByLabel: Record<string, string | null> = {
+    "1-й приём": firstAt,
+    Обследования: examAt,
+    "Курс 15": courseAt,
+    "Основной курс": data.journey.membership_joined_on,
+    Заключение: null,
+  };
+  const doneByLabel: Record<string, boolean> = {
+    "1-й приём": Boolean(firstAt),
+    Обследования: Boolean(examAt),
+    "Курс 15": courseDone,
+    "Основной курс": onMain,
+    Заключение: current === "Заключение",
+  };
+
+  return labels.map((label) => {
+    const isCurrent = label === current;
     return {
-      stages: ["1-й приём", "Обследования", "Курс 15", "Основной курс"],
-      current: "Основной курс",
+      label,
+      done: Boolean(doneByLabel[label]) && !isCurrent,
+      current: isCurrent,
+      at: atByLabel[label] ?? null,
     };
-  }
-  if (c15 === "active") {
-    return { stages: ["1-й приём", "Обследования", "Курс 15", "Заключение"], current: "Курс 15" };
-  }
-  if (c15 === "completed") {
-    return { stages: ["1-й приём", "Обследования", "Курс 15", "Заключение"], current: "Заключение" };
-  }
-  return { stages: data.stages.length ? data.stages : ["1-й приём", "Обследования", "Курс 15", "Заключение"], current: data.current_stage };
+  });
 }
 
 export default function MedicalCardPage() {
@@ -333,13 +406,13 @@ function renderTab(tab: TabId, data: EmrChart) {
         <div className="emr2-grid">
           <Card title="Текущий этап">
             <ol className="emr2-stages">
-              {stages.stages.map((s) => {
-                const curIdx = stages.current ? stages.stages.indexOf(stages.current) : -1;
-                const idx = stages.stages.indexOf(s);
-                const cls = idx < curIdx ? "is-done" : idx === curIdx ? "is-now" : "";
+              {stages.map((s) => {
+                const cls = s.done ? "is-done" : s.current ? "is-now" : "";
                 return (
-                  <li key={s} className={cls}>
-                    {s}
+                  <li key={s.label} className={cls}>
+                    {s.done ? "✓ " : ""}
+                    {s.label}
+                    {s.at ? <small>{fmtDate(s.at)}</small> : null}
                   </li>
                 );
               })}

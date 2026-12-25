@@ -15278,6 +15278,12 @@ html:has(.studio-root) {
   color: var(--mo-text-muted);
 }
 
+.cj-person-row .cj-period-hint {
+  flex: 0 0 auto;
+  margin-top: 0;
+  white-space: nowrap;
+}
+
 .cj-period-hint.is-warn {
   color: #c2410c;
 }
@@ -15447,9 +15453,19 @@ html:has(.studio-root) {
 
 .cj-person-row {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   gap: 0.45rem;
   min-width: 0;
+}
+
+.cj-person-row .cj-person-name {
+  flex: 0 1 auto;
+  min-width: 0;
+  width: auto;
+}
+
+.cj-person-row .cj-emr-link {
+  margin-left: auto;
 }
 
 .cj-row-num {
@@ -15464,7 +15480,7 @@ html:has(.studio-root) {
 }
 
 .curator-journal-table .cj-sticky-name .cj-person-name {
-  flex: 1 1 auto;
+  flex: 0 1 auto;
   min-width: 0;
   font-size: 0.9rem;
   font-weight: 400;
@@ -16647,6 +16663,14 @@ html:has(.studio-root) {
   color: #0f766e;
 }
 
+.emr2-stages li small {
+  display: block;
+  margin-top: 0.1rem;
+  font-size: 0.64rem;
+  font-weight: 500;
+  opacity: 0.85;
+}
+
 .emr2-stages li.is-now {
   background: #0f766e;
   color: #fff;
@@ -17022,4 +17046,37 @@ html:has(.studio-root) {
 
 .cj-emr-link:hover {
   background: #ccfbf1;
+}
+
+:root[data-theme="dark"] .cj-emr-link {
+  color: #99f6e4;
+  background: rgba(15, 118, 110, 0.28);
+  border-color: rgba(153, 246, 228, 0.45);
+}
+
+:root[data-theme="dark"] .cj-emr-link:hover {
+  background: rgba(15, 118, 110, 0.45);
+}
+
+.cj-pay-warn {
+  width: fit-content;
+  max-width: 100%;
+  border-radius: 1rem;
+  border: 1px solid #b91c1c;
+  background: #dc2626;
+  padding: 0.85rem 1rem;
+  font-size: 0.875rem;
+  color: #fff;
+}
+
+.cj-pay-warn-more {
+  margin-top: 0.55rem;
+  border: 0;
+  background: transparent;
+  padding: 0;
+  color: #fff;
+  font-size: 0.8rem;
+  font-weight: 700;
+  text-decoration: underline;
+  cursor: pointer;
 }

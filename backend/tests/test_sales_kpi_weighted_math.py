@@ -30,6 +30,7 @@ from app.services.sales_kpi_weighted import (
     kpi_booking_created_cutoff,
     manual_sale_counts_in_kpi,
     manual_sale_threshold_crossed_at,
+    new_sale_waits_for_full_price,
     protocol_brought_waits_for_full_price,
     protocol_full_pay_credits_for_payments,
     sum_specialist_facts_company,
@@ -530,11 +531,15 @@ def test_selected_services_ignore_name_price():
 def test_protocol_brought_waits_until_the_price_is_closed():
     assert protocol_brought_waits_for_full_price("Протокол") is True
     assert protocol_brought_waits_for_full_price("Курс") is False
-    assert protocol_brought_waits_for_full_price("Курс 15") is True
+    # Аванс Курс 15 идёт в Привёл сразу. В «Новых» — только полная цена.
+    assert protocol_brought_waits_for_full_price("Курс 15") is False
+    assert new_sale_waits_for_full_price("Курс 15") is True
+    assert new_sale_waits_for_full_price("Протокол") is True
+    assert new_sale_waits_for_full_price("Курс") is False
 
 
 def test_protocol_full_pay_credits_entire_backlog_on_close_month():
-    """Как Курс 15: сентябрь 400+2000 не в Привёл; октябрь при закрытии — все 3000."""
+    """Протокол: сентябрь 400+2000 не в Привёл; октябрь при закрытии — все 3000."""
     t1 = datetime(2026, 9, 19, 12, 0, tzinfo=UTC)
     t2 = datetime(2026, 9, 25, 12, 0, tzinfo=UTC)
     t3 = datetime(2026, 10, 17, 12, 0, tzinfo=UTC)
