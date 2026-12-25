@@ -1827,15 +1827,15 @@ async def load_managers(
     company_id: int,
     pipeline_id: int,
 ) -> list[tuple[int, str]]:
-    """Активные менеджеры воронки + администраторы клиники — блоки KPI создаются автоматически.
+    """Активные менеджеры воронки — блоки KPI создаются автоматически.
 
-    Менеджер — по назначению на воронку. Администратор (ресепшн) тоже принимает и продаёт,
-    поэтому в блоке KPI он есть без назначения на воронку.
+    Менеджер попадает в KPI по назначению на воронку. Администратор клиники
+    в список блоков не входит.
     """
     rows = (
         await db.execute(
             select(User.id, User.full_name, User.email)
-            .outerjoin(
+            .join(
                 UserPipelineAssignment,
                 (UserPipelineAssignment.user_id == User.id)
                 & (UserPipelineAssignment.pipeline_id == pipeline_id)
@@ -1844,10 +1844,7 @@ async def load_managers(
             .where(
                 User.company_id == company_id,
                 User.is_active.is_(True),
-                or_(
-                    (User.role == UserRole.manager) & UserPipelineAssignment.id.is_not(None),
-                    User.role == UserRole.administrator,
-                ),
+                User.role == UserRole.manager,
             )
             .order_by(User.full_name.asc().nulls_last(), User.email.asc()),
         )
