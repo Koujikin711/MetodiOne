@@ -1541,6 +1541,41 @@ async def get_thread(
     return await _chat_thread_read_from_row(db, current_user, company_id, row)
 
 
+_bg_phone_sync_in_flight: set[int] = set()
+_bg_phone_sync_tasks: set[asyncio.Task] = set()
+
+
+def _schedule_phone_sync(company_id: int, thread_id: int) -> None:
+    """Подтянуть сообщения с телефона из Green API в фоне, не блокируя открытие чата."""
+    if thread_id in _bg_phone_sync_in_flight:
+        return
+    _bg_phone_sync_in_flight.add(thread_id)
+
+    async def _runner() -> None:
+        from app.services.green_api_backfill import import_phone_messages_for_thread
+
+        try:
+            async with AsyncSessionLocal() as bg_db:
+                bg_thread = await bg_db.get(ChatThread, thread_id)
+                if bg_thread is None or bg_thread.company_id != company_id:
+                    return
+                added = await import_phone_messages_for_thread(
+                    bg_db,
+                    company_id=company_id,
+                    thread=bg_thread,
+                )
+                if added:
+                    await bg_db.commit()
+        except Exception:
+            logger.exception("phone journal background import failed thread=%s", thread_id)
+        finally:
+            _bg_phone_sync_in_flight.discard(thread_id)
+
+    task = asyncio.create_task(_runner())
+    _bg_phone_sync_tasks.add(task)
+    task.add_done_callback(_bg_phone_sync_tasks.discard)
+
+
 @router.get("/threads/{thread_id}/messages", response_model=list[ChatMessageRead])
 async def list_messages(
     thread_id: int,
@@ -1554,13 +1589,8 @@ async def list_messages(
     if thread is None or thread.company_id != company_id:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Thread not found")
     await _assert_thread_access(db, thread, current_user)
-    if offset == 0:
-        from app.services.green_api_backfill import import_phone_messages_for_thread
-
-        try:
-            await import_phone_messages_for_thread(db, company_id=company_id, thread=thread)
-        except Exception:
-            logger.exception("phone journal import failed thread=%s", thread_id)
+    if offset == 0 and thread.provider == IntegrationProvider.green_api.value:
+        _schedule_phone_sync(company_id, thread_id)
     # Последние `limit` сообщений (offset от самых новых), в ответе — по возрастанию времени для UI.
     # Сортировка по created_at, не по id: иначе догрузка/бэкофил истории выглядит «задним числом».
     body = func.coalesce(ChatMessage.text, "")
