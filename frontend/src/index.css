@@ -15282,6 +15282,11 @@ html:has(.studio-root) {
   color: #c2410c;
 }
 
+.cj-status-btn:disabled,
+.cj-person-card .cj-status-btn[aria-disabled="true"] {
+  opacity: 0.45;
+}
+
 .cj-period-hint.is-ended {
   color: #a16207;
 }

@@ -9,8 +9,10 @@ from app.models.patient_purchase import PatientPurchase
 from app.services.course_program_period import (
     COURSE_DURATION_DAYS,
     classify_course_program_period,
+    day_in_program,
     day_is_paused,
     pause_extension_days,
+    payment_period_fields,
     resolve_course_program_start,
 )
 
@@ -161,6 +163,34 @@ def test_pause_extension_counts_closed_and_open_intervals():
     assert pause_extension_days([(date(2026, 9, 28), date(2026, 9, 30))], today) == 2
     assert pause_extension_days([(date(2026, 9, 30), None)], today) == 1
     assert pause_extension_days([(date(2026, 10, 1), None)], today) == 0
+
+
+def test_day_in_program_uses_personal_start_and_end():
+    assert day_in_program(date(2026, 10, 19), date(2026, 10, 19), date(2027, 1, 17))
+    assert not day_in_program(date(2026, 10, 18), date(2026, 10, 19), date(2027, 1, 17))
+    assert not day_in_program(date(2027, 1, 18), date(2026, 10, 19), date(2027, 1, 17))
+
+
+def test_payment_warns_three_days_before_month_end():
+    start = date(2026, 10, 19)
+    before = payment_period_fields(started_on=start, today=date(2026, 11, 14))
+    assert before["payment_period_ends_on"] == date(2026, 11, 18)
+    assert before["payment_warn"] is False
+    soon = payment_period_fields(started_on=start, today=date(2026, 11, 15))
+    assert soon["payment_days_remaining"] == 3
+    assert soon["payment_warn"] is True
+    last = payment_period_fields(started_on=start, today=date(2026, 11, 18))
+    assert last["payment_days_remaining"] == 0
+    assert last["payment_warn"] is True
+    next_month = payment_period_fields(started_on=start, today=date(2026, 11, 19))
+    assert next_month["payment_month_no"] == 2
+    assert next_month["payment_warn"] is False
+
+
+def test_payment_month_shifts_with_pause():
+    start = date(2026, 10, 19)
+    info = payment_period_fields(started_on=start, today=date(2026, 11, 20), pause_days=5)
+    assert info["payment_period_ends_on"] == date(2026, 11, 23)
 
 
 def test_day_is_paused_skips_future_and_resume_day():

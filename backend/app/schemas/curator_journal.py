@@ -138,6 +138,10 @@ class MembershipOut(BaseModel):
     paused_on: date | None = None
     pause_days: int = 0
     pauses: list[MembershipPauseOut] = Field(default_factory=list)
+    payment_period_ends_on: date | None = None
+    payment_days_remaining: int | None = None
+    payment_warn: bool = False
+    payment_month_no: int | None = None
 
 
 class ComplaintIn(BaseModel):

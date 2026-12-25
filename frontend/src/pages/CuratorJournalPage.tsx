@@ -71,6 +71,10 @@ type Membership = {
   paused_on?: string | null;
   pause_days?: number;
   pauses?: Array<{ started_on: string; ended_on: string | null; comment?: string | null }>;
+  payment_period_ends_on?: string | null;
+  payment_days_remaining?: number | null;
+  payment_warn?: boolean;
+  payment_month_no?: number | null;
 };
 
 type JournalEntry = {
@@ -229,6 +233,19 @@ function dayIsPaused(m: Membership, day: string): boolean {
   return coveringPause(m, day) != null;
 }
 
+function dayOutsideProgram(m: Membership, day: string): boolean {
+  if (m.program_started_on && day < m.program_started_on) return true;
+  if (m.program_expected_end_on && day > m.program_expected_end_on) return true;
+  return false;
+}
+
+function paymentWarnLabel(m: Membership): string | null {
+  if (!m.payment_warn || !m.payment_period_ends_on) return null;
+  const left = m.payment_days_remaining ?? 0;
+  if (left <= 0) return `Оплата до ${formatRuDate(m.payment_period_ends_on)} · сегодня`;
+  return `Оплата до ${formatRuDate(m.payment_period_ends_on)} · ${left} дн.`;
+}
+
 function openPauseComment(m: Membership): string | null {
   const open = (m.pauses || []).find((pause) => !pause.ended_on);
   const text = open?.comment?.trim();
@@ -255,7 +272,7 @@ function ProgramPeriodHint({ m }: { m: Membership }) {
   const tone =
     m.program_status === "ended"
       ? "is-ended"
-      : m.program_status === "ending_soon" || m.is_paused
+      : m.payment_warn || m.program_status === "ending_soon" || m.is_paused
         ? "is-warn"
         : "";
   const title = [
@@ -792,6 +809,21 @@ export function CuratorJournalPage() {
         </div>
       ) : null}
 
+      {(monthQuery.data?.participants || []).some((p) => p.payment_warn) ? (
+        <div className="rounded-2xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-950 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-100">
+          <div className="font-semibold">Срок оплаты заканчивается</div>
+          <ul className="mt-2 space-y-1">
+            {(monthQuery.data?.participants || [])
+              .filter((p) => p.payment_warn)
+              .map((p) => (
+                <li key={p.id}>
+                  {p.display_name}: {paymentWarnLabel(p)}
+                </li>
+              ))}
+          </ul>
+        </div>
+      ) : null}
+
       {summaryQuery.data ? (
         <div className="grid gap-2 rounded-2xl border border-[var(--mo-border)] bg-[var(--mo-surface)] p-4 sm:grid-cols-2 lg:grid-cols-4">
           <SummaryCard
@@ -901,6 +933,10 @@ export function CuratorJournalPage() {
                           </Link>
                         ) : null}
                       </div>
+                      <ProgramPeriodHint m={p} />
+                      {paymentWarnLabel(p) ? (
+                        <div className="cj-period-hint is-warn">{paymentWarnLabel(p)}</div>
+                      ) : null}
                     </th>
                     {canRemoveFromList ? (
                       <td className="cj-remove-col">
@@ -917,6 +953,15 @@ export function CuratorJournalPage() {
                     ) : null}
                     {monthQuery.data!.days.map((d) => {
                       const pauseNote = coveringPause(p, d)?.comment?.trim();
+                      if (dayOutsideProgram(p, d)) {
+                        return (
+                          <FragmentCells key={`${p.id}-${d}`}>
+                            <StatusCell glyph="·" title="Вне личного срока курса" />
+                            <StatusCell glyph="·" title="Вне личного срока курса" />
+                            <StatusCell glyph="·" title="Вне личного срока курса" />
+                          </FragmentCells>
+                        );
+                      }
                       if (dayIsPaused(p, d)) {
                         const title = pauseNote ? `Пауза · ${pauseNote}` : "Пауза";
                         return (
@@ -1056,7 +1101,13 @@ export function CuratorJournalPage() {
                       </button>
                     ) : null}
                   </div>
-                  {dayIsPaused(p, mobileDay) ? (
+                  <ProgramPeriodHint m={p} />
+                  {paymentWarnLabel(p) ? (
+                    <div className="cj-period-hint is-warn">{paymentWarnLabel(p)}</div>
+                  ) : null}
+                  {dayOutsideProgram(p, mobileDay) ? (
+                    <p className="mt-2 text-sm text-[var(--mo-muted)]">Вне личного срока курса</p>
+                  ) : dayIsPaused(p, mobileDay) ? (
                     <p className="mt-2 text-sm text-[var(--mo-muted)]">
                       П · пауза{coveringPause(p, mobileDay)?.comment?.trim() ? ` · ${coveringPause(p, mobileDay)?.comment?.trim()}` : ""}
                     </p>

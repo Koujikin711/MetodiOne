@@ -122,6 +122,7 @@ from app.services.google_sheets_finance_sync import run_finance_sheets_sync_tick
 from app.services.google_sheets_sync import run_google_sheets_import_tick
 from app.services.meta_ads_sync import run_meta_ads_sync_tick, sync_interval_seconds
 from app.services.runtime_metrics import runtime_metrics
+from app.services.course_payment_reminders import run_course_payment_reminder_tick
 from app.services.waiting_callback_reminders import run_waiting_callback_tick
 from app.services.archive_evening_reactivate import run_archive_evening_reactivate_tick
 from app.services.lead_base_email import run_lead_base_email_tick
@@ -748,6 +749,7 @@ async def lifespan(_: FastAPI):
                 async with AsyncSessionLocal() as session:
                     sent = await run_whatsapp_reminder_tick(session)
                     waiting_sent = await run_waiting_callback_tick(session)
+                    payment_reminders = await run_course_payment_reminder_tick(session)
                     archive_evening = await run_archive_evening_reactivate_tick(session)
                     lead_base_emails = await run_lead_base_email_tick(session)
                     await session.commit()
@@ -759,6 +761,8 @@ async def lifespan(_: FastAPI):
                             ok=True,
                             message=f"Отправлено напоминаний/сообщений: {sent}",
                         )
+                    if payment_reminders:
+                        logger.info("course payment reminders created: %s", payment_reminders)
                     if waiting_sent:
                         logger.info("waiting callbacks acted: %s", waiting_sent)
                         record_background_event(

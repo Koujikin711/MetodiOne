@@ -19,6 +19,8 @@ from app.models import CuratorFlowMembership, PatientPurchase
 
 COURSE_DURATION_DAYS = 90
 COURSE_ENDING_SOON_DAYS_DEFAULT = 14
+PAYMENT_MONTH_DAYS = 30
+PAYMENT_WARN_DAYS = 3
 
 CourseProgramStatus = Literal["active", "ending_soon", "ended"]
 CourseProgramStartSource = Literal["purchase", "membership_joined"]
@@ -111,6 +113,13 @@ def classify_course_program_period(
     else:
         status = "active"
 
+    payment = payment_period_fields(
+        started_on=started_on,
+        today=today,
+        pause_days=pause_days,
+        duration_days=int(duration_days),
+        program_status=status,
+    )
     return {
         "program_started_on": started_on,
         "program_expected_end_on": expected_end_on,
@@ -120,6 +129,52 @@ def classify_course_program_period(
         "program_status": status,
         "program_start_source": source,
         "program_purchase_id": purchase_id,
+        **payment,
+    }
+
+
+def day_in_program(day: date, started_on: date | None, expected_end_on: date | None) -> bool:
+    """День входит в личный срок курса. Без дат срок не сужаем."""
+    if started_on is None or expected_end_on is None:
+        return True
+    return started_on <= day <= expected_end_on
+
+
+def payment_period_fields(
+    *,
+    started_on: date,
+    today: date,
+    pause_days: int = 0,
+    duration_days: int = COURSE_DURATION_DAYS,
+    program_status: str = "active",
+) -> dict:
+    """Текущий месячный срок оплаты: 30 дней от личного старта, пауза сдвигает конец."""
+    empty = {
+        "payment_period_ends_on": None,
+        "payment_days_remaining": None,
+        "payment_warn": False,
+        "payment_month_no": None,
+    }
+    if program_status == "ended" or today < started_on:
+        return empty
+    pause_days = max(0, int(pause_days))
+    course_end = started_on + timedelta(days=int(duration_days) + pause_days)
+    month_no = 1
+    ends_on = started_on + timedelta(days=PAYMENT_MONTH_DAYS + pause_days)
+    if ends_on > course_end:
+        ends_on = course_end
+    while today > ends_on and ends_on < course_end:
+        month_no += 1
+        ends_on = started_on + timedelta(days=PAYMENT_MONTH_DAYS * month_no + pause_days)
+        if ends_on > course_end:
+            ends_on = course_end
+            break
+    remaining = (ends_on - today).days
+    return {
+        "payment_period_ends_on": ends_on,
+        "payment_days_remaining": remaining,
+        "payment_warn": 0 <= remaining <= PAYMENT_WARN_DAYS,
+        "payment_month_no": month_no,
     }
 
 

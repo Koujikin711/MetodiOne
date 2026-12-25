@@ -151,6 +151,10 @@ def _membership_out(
         paused_on=program.get("paused_on") if program else None,
         pause_days=int(program.get("pause_days") or 0) if program else 0,
         pauses=(program.get("pauses") or []) if program else [],
+        payment_period_ends_on=program.get("payment_period_ends_on") if program else None,
+        payment_days_remaining=program.get("payment_days_remaining") if program else None,
+        payment_warn=bool(program.get("payment_warn")) if program else False,
+        payment_month_no=program.get("payment_month_no") if program else None,
     )
 
 
@@ -294,6 +298,11 @@ def _month_days_in_flow(flow: CuratorCourseFlow, year: int, month: int) -> list[
         if flow.starts_on <= day <= flow.ends_on:
             days.append(day)
     return days
+
+
+def _month_days(year: int, month: int) -> list[date]:
+    last = calendar.monthrange(year, month)[1]
+    return [date(year, month, d) for d in range(1, last + 1)]
 
 
 def _validate_complaints(complaints: list[ComplaintIn], status_val: str) -> None:
@@ -1287,7 +1296,8 @@ async def get_month_journal(
 
     flow = await _get_flow(db, company_id, flow_id)
     assert_flow_readable(user, flow)
-    days = _month_days_in_flow(flow, year, month)
+    # Сетка месяца общая, отметки — только в личном сроке участника.
+    days = _month_days(year, month)
     month_end = date(year, month, calendar.monthrange(year, month)[1])
 
     # Только активные: «Удалить из списка» сразу убирает строку.
@@ -1363,8 +1373,6 @@ async def upsert_entry(
 ) -> JournalEntryOut:
     flow = await _get_flow(db, company_id, flow_id)
     assert_flow_writable(user, flow)
-    if body.entry_date < flow.starts_on or body.entry_date > flow.ends_on:
-        raise HTTPException(status_code=400, detail="Дата вне периода потока")
     membership = (
         await db.execute(
             select(CuratorFlowMembership).where(
@@ -1377,7 +1385,7 @@ async def upsert_entry(
     if not membership:
         raise HTTPException(status_code=404, detail="Участник не найден в потоке")
     from app.services.course_flow_from_kpi import sale_local_day
-    from app.services.course_program_period import day_is_paused
+    from app.services.course_program_period import day_in_program, day_is_paused
 
     today = sale_local_day(datetime.now(UTC))
     pause_rows = await _pause_rows(db, int(membership.id))
@@ -1387,6 +1395,15 @@ async def upsert_entry(
         today,
     ):
         raise HTTPException(status_code=400, detail="В этот день пауза")
+    program = (
+        await _program_by_membership(db, company_id=company_id, memberships=[membership])
+    ).get(int(membership.id)) or {}
+    if not day_in_program(
+        body.entry_date,
+        program.get("program_started_on"),
+        program.get("program_expected_end_on"),
+    ):
+        raise HTTPException(status_code=400, detail="Дата вне личного срока курса")
 
     entry = (
         await db.execute(
@@ -1495,10 +1512,18 @@ async def day_summary(
             )
         ).scalars().all():
             pause_by_member.setdefault(int(row.membership_id), []).append((row.started_on, row.ended_on))
+    from app.services.course_program_period import day_in_program
+
+    programs = await _program_by_membership(db, company_id=company_id, memberships=list(members))
     members = [
         m
         for m in members
         if not day_is_paused(pause_by_member.get(int(m.id), []), day, today)
+        and day_in_program(
+            day,
+            (programs.get(int(m.id)) or {}).get("program_started_on"),
+            (programs.get(int(m.id)) or {}).get("program_expected_end_on"),
+        )
     ]
     total = len(members)
 
@@ -1655,8 +1680,17 @@ async def member_history(
         CuratorJournalEntry.membership_id == membership_id,
         CuratorJournalEntry.flow_id == flow.id,
     )
+    program = (
+        await _program_by_membership(db, company_id=company_id, memberships=[m])
+    ).get(int(m.id)) or {}
+    personal_start = program.get("program_started_on") or m.joined_on
+    personal_end = program.get("program_expected_end_on") or (m.left_on or flow.ends_on)
     if year and month:
-        days = _month_days_in_flow(flow, year, month)
+        days = [
+            day
+            for day in _month_days(year, month)
+            if personal_start <= day <= personal_end
+        ]
         if days:
             eq = eq.where(
                 CuratorJournalEntry.entry_date >= days[0],
@@ -1664,9 +1698,8 @@ async def member_history(
             )
         total_days = len(days)
     else:
-        # whole membership span clipped to flow
-        start = max(flow.starts_on, m.joined_on)
-        end = min(flow.ends_on, m.left_on or flow.ends_on)
+        start = personal_start
+        end = min(personal_end, m.left_on or personal_end)
         total_days = max(0, (end - start).days + 1) if end >= start else 0
     eq = eq.order_by(CuratorJournalEntry.entry_date)
     entries = list((await db.execute(eq)).scalars().all())
