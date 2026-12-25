@@ -133,6 +133,47 @@ def classify_course_program_period(
     }
 
 
+def extend_program_to_flow_end(
+    fields: dict,
+    *,
+    flow_ends_on: date | None,
+    today: date,
+    ending_soon_days: int = COURSE_ENDING_SOON_DAYS_DEFAULT,
+) -> dict:
+    """Поток, продлённый клиникой, не закрывает участника раньше даты конца потока."""
+    started_on = fields.get("program_started_on")
+    expected_end_on = fields.get("program_expected_end_on")
+    if not isinstance(started_on, date) or not isinstance(expected_end_on, date):
+        return fields
+    if flow_ends_on is None or flow_ends_on <= expected_end_on:
+        return fields
+    end = flow_ends_on
+    remaining = (end - today).days
+    soon = max(0, int(ending_soon_days))
+    if remaining < 0:
+        status = "ended"
+    elif remaining <= soon:
+        status = "ending_soon"
+    else:
+        status = "active"
+    duration_days = max(1, (end - started_on).days)
+    # Конец потока — календарная дата клиники, паузу второй раз не добавляем.
+    payment = payment_period_fields(
+        started_on=started_on,
+        today=today,
+        pause_days=0,
+        duration_days=duration_days,
+        program_status=status,
+    )
+    fields = dict(fields)
+    fields["program_expected_end_on"] = end
+    fields["program_days_remaining"] = remaining
+    fields["program_duration_days"] = duration_days
+    fields["program_status"] = status
+    fields.update(payment)
+    return fields
+
+
 def day_in_program(day: date, started_on: date | None, expected_end_on: date | None) -> bool:
     """День входит в личный срок курса. Без дат срок не сужаем."""
     if started_on is None or expected_end_on is None:

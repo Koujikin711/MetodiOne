@@ -10,6 +10,7 @@ from app.services.course_program_period import (
     COURSE_DURATION_DAYS,
     classify_course_program_period,
     day_in_program,
+    extend_program_to_flow_end,
     day_is_paused,
     pause_extension_days,
     payment_period_fields,
@@ -169,6 +170,21 @@ def test_day_in_program_uses_personal_start_and_end():
     assert day_in_program(date(2026, 10, 19), date(2026, 10, 19), date(2027, 1, 17))
     assert not day_in_program(date(2026, 10, 18), date(2026, 10, 19), date(2027, 1, 17))
     assert not day_in_program(date(2027, 1, 18), date(2026, 10, 19), date(2027, 1, 17))
+
+
+def test_flow_end_keeps_stream_open_until_clinic_date():
+    start = date(2026, 9, 16)
+    today = date(2026, 12, 25)
+    info = classify_course_program_period(joined_on=start, purchases=[], now=today)
+    assert info["program_status"] == "ended"
+    extended = extend_program_to_flow_end(
+        info,
+        flow_ends_on=date(2027, 1, 31),
+        today=today,
+    )
+    assert extended["program_expected_end_on"] == date(2027, 1, 31)
+    assert extended["program_status"] == "active"
+    assert day_in_program(today, extended["program_started_on"], extended["program_expected_end_on"])
 
 
 def test_payment_warns_three_days_before_month_end():

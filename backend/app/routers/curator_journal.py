@@ -169,6 +169,7 @@ async def _program_by_membership(
     from app.services.course_flow_from_kpi import sale_local_day
     from app.services.course_program_period import (
         COURSE_ENDING_SOON_DAYS_DEFAULT,
+        extend_program_to_flow_end,
         load_main_course_purchases_by_lead,
         membership_period_fields,
         pause_extension_days,
@@ -195,6 +196,18 @@ async def _program_by_membership(
     for row in pause_rows:
         by_member.setdefault(int(row.membership_id), []).append(row)
     today = sale_local_day(datetime.now(UTC))
+    flow_ids = sorted({int(m.flow_id) for m in memberships})
+    flow_ends: dict[int, date] = {}
+    if flow_ids:
+        flow_rows = (
+            await db.execute(
+                select(CuratorCourseFlow.id, CuratorCourseFlow.ends_on).where(
+                    CuratorCourseFlow.id.in_(flow_ids),
+                    CuratorCourseFlow.company_id == company_id,
+                )
+            )
+        ).all()
+        flow_ends = {int(fid): ends for fid, ends in flow_rows}
     out: dict[int, dict] = {}
     for m in memberships:
         rows = by_member.get(int(m.id), [])
@@ -202,6 +215,13 @@ async def _program_by_membership(
         extension = pause_extension_days(intervals, today)
         fields = membership_period_fields(
             m, by_lead, ending_soon_days=soon, pause_days=extension, now=today,
+        )
+        fields["pause_days"] = extension
+        fields = extend_program_to_flow_end(
+            fields,
+            flow_ends_on=flow_ends.get(int(m.flow_id)),
+            today=today,
+            ending_soon_days=soon,
         )
         open_row = next((row for row in rows if row.ended_on is None), None)
         fields["is_paused"] = open_row is not None
