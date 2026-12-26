@@ -15275,7 +15275,7 @@ html:has(.studio-root) {
   font-size: 0.68rem;
   font-weight: 600;
   line-height: 1.15;
-  color: var(--mo-text-muted);
+  color: #0f766e;
 }
 
 .cj-person-row .cj-period-hint {
@@ -15302,7 +15302,7 @@ html:has(.studio-root) {
 }
 
 :root[data-theme="dark"] .cj-period-hint {
-  color: #d7e0ef;
+  color: #67e8f9;
 }
 
 :root[data-theme="dark"] .cj-period-hint.is-warn {
@@ -17079,4 +17079,150 @@ html:has(.studio-root) {
   font-weight: 700;
   text-decoration: underline;
   cursor: pointer;
+}
+
+.holiday-decor {
+  position: absolute;
+  inset: 0;
+  z-index: 45;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+.holiday-snow-pile {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  width: 100%;
+  height: 1.85rem;
+  z-index: 4;
+  filter: drop-shadow(0 -3px 8px rgba(100, 116, 139, 0.45));
+}
+
+:root[data-theme="dark"] .holiday-snow-pile {
+  filter: drop-shadow(0 -2px 6px rgba(255, 255, 255, 0.35));
+}
+
+.holiday-garland {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 2.15rem;
+  z-index: 1;
+  overflow: visible;
+}
+
+.holiday-bulb {
+  animation: holiday-bulb-glow 2.4s ease-in-out infinite;
+  filter: drop-shadow(0 0 3px currentColor);
+}
+
+.holiday-snow span {
+  position: absolute;
+  top: -1.4rem;
+  display: block;
+  background: none;
+  color: #64748b;
+  animation-name: holiday-snow-fall;
+  animation-timing-function: ease-in-out;
+  animation-iteration-count: infinite;
+}
+
+:root[data-theme="dark"] .holiday-snow span {
+  color: rgba(255, 255, 255, 0.95);
+}
+
+.holiday-snow span svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  filter: drop-shadow(0 0 1.5px rgba(100, 116, 139, 0.55));
+  animation: holiday-snow-spin var(--holiday-spin, 10s) linear infinite;
+}
+
+:root[data-theme="dark"] .holiday-snow span svg {
+  filter: drop-shadow(0 0 1.5px rgba(148, 163, 184, 0.9));
+}
+
+.holiday-brand-mark {
+  position: relative;
+  display: inline-flex;
+  flex: 0 0 auto;
+  overflow: visible;
+}
+
+.shell-sidebar:has(.holiday-brand-mark),
+.shell-sidebar:has(.holiday-brand-mark) .shell-sidebar-header {
+  overflow: visible;
+}
+
+.app-shell-bg:has(.holiday-decor) .shell-sidebar {
+  padding-top: 2.15rem;
+}
+
+.app-shell-bg:has(.holiday-decor) .shell-main {
+  padding-top: 2.35rem;
+}
+
+.holiday-santa-hat {
+  position: absolute;
+  top: -0.92rem;
+  left: -0.08rem;
+  width: 2.15rem;
+  height: 1.55rem;
+  transform: rotate(-12deg);
+  filter: drop-shadow(0 1px 1px rgba(0, 0, 0, 0.4));
+  pointer-events: none;
+  z-index: 2;
+}
+
+@keyframes holiday-snow-fall {
+  0% {
+    transform: translate3d(0, 0, 0);
+  }
+  18% {
+    transform: translate3d(var(--holiday-sway, 22px), 20vh, 0);
+  }
+  37% {
+    transform: translate3d(calc(var(--holiday-sway, 22px) * -0.85), 40vh, 0);
+  }
+  56% {
+    transform: translate3d(var(--holiday-drift, 16px), 61vh, 0);
+  }
+  76% {
+    transform: translate3d(calc(var(--holiday-sway, 22px) * -1.1), 82vh, 0);
+  }
+  100% {
+    transform: translate3d(var(--holiday-drift, 16px), 110vh, 0);
+  }
+}
+
+@keyframes holiday-snow-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes holiday-bulb-glow {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.55;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .holiday-snow,
+  .holiday-snow span,
+  .holiday-snow span svg,
+  .holiday-bulb {
+    animation: none;
+  }
 }

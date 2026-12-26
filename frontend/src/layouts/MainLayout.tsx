@@ -10,6 +10,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 
 import metodiMarkUrl from "@/assets/metodione-mark.svg?url";
+import { HolidayDecor, SantaHatMark } from "@/components/HolidayDecor";
 import { getStoredToken, setStoredToken } from "@/lib/api";
 import { decodeRoleFromToken, decodeUserIdFromToken } from "@/lib/auth";
 import { useTariffNavAccess } from "@/hooks/useTariffNavAccess";
@@ -27,12 +28,15 @@ import {
 
 function MetodiBrandMark({ className = "" }: { className?: string }) {
   return (
-    <img
-      src={metodiMarkUrl}
-      alt=""
-      className={["shell-sidebar-brand-mark", className].filter(Boolean).join(" ")}
-      decoding="async"
-    />
+    <span className="holiday-brand-mark">
+      <img
+        src={metodiMarkUrl}
+        alt=""
+        className={["shell-sidebar-brand-mark", className].filter(Boolean).join(" ")}
+        decoding="async"
+      />
+      <SantaHatMark />
+    </span>
   );
 }
 
@@ -181,7 +185,7 @@ export function MainLayout() {
 
   return (
     <div className="relative h-screen overflow-hidden app-shell-bg">
-
+      <HolidayDecor />
       <div className="relative z-10 flex h-screen min-h-0 flex-row">
         <aside
           className={[
