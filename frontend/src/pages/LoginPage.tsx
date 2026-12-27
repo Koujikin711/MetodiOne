@@ -147,7 +147,7 @@ export function LoginPage() {
           <p className="mt-2 max-w-xs text-sm text-[var(--mo-text-muted)]">
             {mode === "login" ? "Войдите в рабочую панель" : "Создайте аккаунт для доступа"}
           </p>
-          {mode === "login" ? (
+          {import.meta.env.DEV && mode === "login" ? (
             <p className="mt-2 max-w-sm text-[11px] leading-relaxed text-[var(--mo-text-muted)]">
               Клиника: <span className="font-medium">admin</span> / пароль клиники. Продажи:{" "}
               <span className="font-medium">admin</span> / D711711 — только продажи и KPI, без онлайн-записи.
