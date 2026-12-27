@@ -568,7 +568,7 @@ async def _green_webhook_apply(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=(
                 "Задайте PUBLIC_API_BASE_URL на сервере Amvera "
-                "(например https://metodi-one-koujikin.mia0.amvera.tech) и пересохраните интеграцию."
+                "(например https://metodione-metoditj.mia0.amvera.tech) и пересохраните интеграцию."
             ),
         )
     webhook_url = f"{pub.rstrip('/')}/api/integrations/webhook/{row.id}"
