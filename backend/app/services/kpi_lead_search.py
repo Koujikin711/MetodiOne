@@ -40,13 +40,14 @@ async def search_leads_for_kpi_sale(
     by_id: list[Lead] = []
     if term.isdigit():
         lid = int(term)
-        row = (
-            await db.execute(
-                select(Lead).where(Lead.company_id == company_id, Lead.id == lid),
-            )
-        ).scalar_one_or_none()
-        if row is not None:
-            by_id.append(row)
+        if lid <= 2147483647:
+            row = (
+                await db.execute(
+                    select(Lead).where(Lead.company_id == company_id, Lead.id == lid),
+                )
+            ).scalar_one_or_none()
+            if row is not None:
+                by_id.append(row)
 
     like = f"%{term}%"
     digits = phone_digits(term)

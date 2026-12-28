@@ -1971,8 +1971,9 @@ async def booking_patient_history(
     # Чистый номер — поиск по id лида (и запасной по id записи)
     if term.isdigit():
         num = int(term)
-        match_conds.append(BookingAppointment.lead_id == num)
-        match_conds.append(BookingAppointment.id == num)
+        if num <= 2147483647:
+            match_conds.append(BookingAppointment.lead_id == num)
+            match_conds.append(BookingAppointment.id == num)
     rows = (
         await db.execute(
             select(
