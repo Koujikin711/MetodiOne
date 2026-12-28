@@ -24,3 +24,28 @@ def test_chat_month_follows_last_message():
     assert "max" in sql
     assert "reactivated_at" in sql
     assert "created_at" in sql
+
+
+def test_chat_month_includes_active_leads_in_current_month():
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    from app.config import settings
+    from app.models import PipelineStage
+
+    try:
+        tz = ZoneInfo(settings.booking_timezone or "Asia/Dushanbe")
+    except Exception:
+        tz = ZoneInfo("Asia/Dushanbe")
+    current_ym = datetime.now(tz).strftime("%Y-%m")
+
+    query = _apply_lead_created_month(
+        select(ChatThread.id)
+        .outerjoin(Lead, Lead.id == ChatThread.lead_id)
+        .outerjoin(PipelineStage, PipelineStage.id == Lead.status_id),
+        year_month=current_ym,
+    )
+    sql = str(query.compile(compile_kwargs={"literal_binds": True})).lower()
+    assert "pipeline_stages.name" in sql or "pipeline_stage" in sql
+    assert "удачно" in sql
+    assert "отказ" in sql
+    assert "архив" in sql

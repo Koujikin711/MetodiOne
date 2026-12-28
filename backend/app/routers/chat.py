@@ -745,6 +745,9 @@ def _apply_lead_created_month(query, *, year_month: str | None):
     Клиент сентября, написавший в октябре, переходит в октябрь. Ответ менеджера
     в октябре тоже оставляет диалог в октябре. Без сообщений — месяц создания
     карточки или выдачи из архива.
+
+    Для текущего календарного месяца также показываем все активные чаты (не закрытые в Удачно/Отказ/Архив),
+    даже если последнее сообщение было в прошлом месяце.
     """
     if not year_month:
         return query
@@ -756,11 +759,32 @@ def _apply_lead_created_month(query, *, year_month: str | None):
         .scalar_subquery()
     )
     activity_at = func.coalesce(last_message_at, Lead.reactivated_at, Lead.created_at)
-    return query.where(
-        Lead.id.is_not(None),
-        activity_at >= start,
-        activity_at < end,
-    )
+
+    try:
+        tz = ZoneInfo(settings.booking_timezone or "Asia/Dushanbe")
+    except Exception:
+        tz = ZoneInfo("Asia/Dushanbe")
+    now_local = datetime.now(tz)
+    current_ym = now_local.strftime("%Y-%m")
+
+    if year_month.strip() == current_ym:
+        is_active_lead = or_(
+            PipelineStage.name.is_(None),
+            ~PipelineStage.name.in_(("Удачно", "Отказ", "Архив")),
+        )
+        return query.where(
+            Lead.id.is_not(None),
+            or_(
+                and_(activity_at >= start, activity_at < end),
+                is_active_lead,
+            ),
+        )
+    else:
+        return query.where(
+            Lead.id.is_not(None),
+            activity_at >= start,
+            activity_at < end,
+        )
 
 
 def _apply_thread_search(query, *, term: str):
