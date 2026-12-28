@@ -1,5 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 
+import gnomeIdleUrl from "@/assets/holiday-gnome-idle.gif";
+import gnomeLaughUrl from "@/assets/holiday-gnome-laugh.gif";
+import gnomePeekLeftUrl from "@/assets/holiday-gnome-peek-left.gif";
+import gnomePeekRightUrl from "@/assets/holiday-gnome-peek-right.gif";
+import gnomeRunUrl from "@/assets/holiday-gnome-run-cycle.gif";
+import gnomeSnowballUrl from "@/assets/holiday-gnome-snowball.png";
+import gnomeSplatUrl from "@/assets/holiday-gnome-splat.png";
+import gnomeThrowUrl from "@/assets/holiday-gnome-throw-once.gif";
+
 const BULB_COLORS = ["#ff5a4f", "#ffb020", "#ffe08a", "#34d399", "#38bdf8", "#f8fafc", "#fb7185"];
 
 type Bulb = { x: number; y: number; color: string; delay: string };
@@ -33,6 +42,61 @@ function buildGarland(width: number): { wire: string; bulbs: Bulb[] } {
   return { wire: parts.join(" "), bulbs };
 }
 
+const GNOME_EDGES = ["left", "right", "top", "bottom"] as const;
+type GnomeEdge = (typeof GNOME_EDGES)[number];
+type GnomePhase = "peek" | "ready" | "throw" | "laugh" | "run";
+
+const GNOME_PEEK_MS = 1500;
+const GNOME_READY_MS = 780;
+const GNOME_RELEASE_MS = 280;
+const GNOME_THROW_MS = 1180;
+const GNOME_FLIGHT_MS = 640;
+const GNOME_GAP_MS = 360;
+const GNOME_LAUGH_MS = 1100;
+const GNOME_RUN_MS = 3000;
+const GNOME_HIT_MS = 4200;
+
+type SnowShot = { id: number; fromX: number; fromY: number; dx: number; dy: number };
+type SnowHit = { id: number; x: number; y: number };
+
+function pickGnomeEdge(previous: GnomeEdge | null): GnomeEdge {
+  const pool = GNOME_EDGES.filter((edge) => edge !== previous);
+  return pool[Math.floor(Math.random() * pool.length)] ?? "left";
+}
+
+function gnomeFacesLeft(edge: GnomeEdge): boolean {
+  if (edge === "right") return true;
+  if (edge === "left") return false;
+  return Math.random() < 0.5;
+}
+
+function gnomeExit(edge: GnomeEdge): "left" | "right" | "up" | "down" {
+  if (edge === "left") return "right";
+  if (edge === "right") return "left";
+  if (edge === "top") return "down";
+  return "up";
+}
+
+function gnomeExitLeft(edge: GnomeEdge, facesLeft: boolean): boolean {
+  const exit = gnomeExit(edge);
+  if (exit === "left") return true;
+  if (exit === "right") return false;
+  return facesLeft;
+}
+
+function gnomeSrc(phase: GnomePhase, edge: GnomeEdge): string {
+  if (phase === "peek" && edge === "left") return gnomePeekLeftUrl;
+  if (phase === "peek" && edge === "right") return gnomePeekRightUrl;
+  if (phase === "throw") return gnomeThrowUrl;
+  if (phase === "laugh") return gnomeLaughUrl;
+  if (phase === "run") return gnomeRunUrl;
+  return gnomeIdleUrl;
+}
+
+function nextGnomeWaitMs() {
+  return (60 + Math.random() * 30) * 60 * 1000;
+}
+
 function SnowflakeIcon({ size }: { size: number }) {
   return (
     <svg viewBox="0 0 24 24" width={size} height={size} aria-hidden>
@@ -49,6 +113,19 @@ function SnowflakeIcon({ size }: { size: number }) {
 export function HolidayDecor() {
   const svgRef = useRef<SVGSVGElement | null>(null);
   const [width, setWidth] = useState(1200);
+  const [active, setActive] = useState(false);
+  const [phase, setPhase] = useState<GnomePhase>("peek");
+  const [edge, setEdge] = useState<GnomeEdge>("left");
+  const [facesLeft, setFacesLeft] = useState(false);
+  const [exitLeft, setExitLeft] = useState(false);
+  const [exitDir, setExitDir] = useState<"left" | "right" | "up" | "down">("right");
+  const [throwTick, setThrowTick] = useState(0);
+  const [shot, setShot] = useState<SnowShot | null>(null);
+  const [hits, setHits] = useState<SnowHit[]>([]);
+  const lastEdge = useRef<GnomeEdge | null>(null);
+  const sceneRef = useRef<HTMLDivElement | null>(null);
+  const gnomeRef = useRef<HTMLImageElement | null>(null);
+  const facesLeftRef = useRef(false);
 
   useEffect(() => {
     const el = svgRef.current;
@@ -60,7 +137,96 @@ export function HolidayDecor() {
     return () => ro.disconnect();
   }, []);
 
+  useEffect(() => {
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    const timers: number[] = [];
+    let alive = true;
+    const later = (fn: () => void, ms: number) => {
+      timers.push(
+        window.setTimeout(() => {
+          if (alive) fn();
+        }, ms),
+      );
+    };
+    const previewSoon = window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1";
+    let previewLeft = previewSoon ? 4 : 0;
+
+    const launchBall = () => {
+      const scene = sceneRef.current;
+      const gnome = gnomeRef.current;
+      if (!scene || !gnome) return;
+      const box = scene.getBoundingClientRect();
+      const body = gnome.getBoundingClientRect();
+      const fromX = body.left + body.width * (facesLeftRef.current ? 0.34 : 0.66) - box.left;
+      const fromY = body.top + body.height * 0.42 - box.top;
+      const toX = box.width * (0.4 + Math.random() * 0.2);
+      const toY = box.height * (0.34 + Math.random() * 0.18);
+      const id = Date.now();
+      setShot({ id, fromX, fromY, dx: toX - fromX, dy: toY - fromY });
+      later(() => {
+        setShot((current) => (current?.id === id ? null : current));
+        setHits((current) => [...current, { id, x: toX, y: toY }]);
+        later(() => {
+          setHits((current) => current.filter((hit) => hit.id !== id));
+        }, GNOME_HIT_MS);
+      }, GNOME_FLIGHT_MS);
+    };
+
+    const startShow = () => {
+      const next = pickGnomeEdge(lastEdge.current);
+      const lookLeft = gnomeFacesLeft(next);
+      const leave = gnomeExit(next);
+      const leaveLeft = gnomeExitLeft(next, lookLeft);
+      const throws = Math.random() < 0.5 ? 2 : 3;
+      lastEdge.current = next;
+      facesLeftRef.current = lookLeft;
+      setEdge(next);
+      setFacesLeft(lookLeft);
+      setExitLeft(leaveLeft);
+      setExitDir(leave);
+      setPhase("peek");
+      setShot(null);
+      setThrowTick(0);
+      setActive(true);
+
+      let at = GNOME_PEEK_MS;
+      later(() => setPhase("ready"), at);
+      at += GNOME_READY_MS;
+      for (let i = 0; i < throws; i += 1) {
+        const tick = i + 1;
+        later(() => {
+          setPhase("throw");
+          setThrowTick(tick);
+        }, at);
+        later(launchBall, at + 340);
+        at += GNOME_THROW_MS + GNOME_GAP_MS;
+      }
+      later(() => setPhase("laugh"), at);
+      at += GNOME_LAUGH_MS;
+      later(() => {
+        setFacesLeft(leaveLeft);
+        setPhase("run");
+      }, at);
+      at += GNOME_RUN_MS;
+      later(() => {
+        setActive(false);
+        setPhase("peek");
+        setShot(null);
+        const wait = previewLeft > 0 ? 900 : nextGnomeWaitMs();
+        if (previewLeft > 0) previewLeft -= 1;
+        later(startShow, wait);
+      }, at);
+    };
+
+    later(startShow, previewSoon ? 600 : nextGnomeWaitMs());
+    return () => {
+      alive = false;
+      for (const timer of timers) window.clearTimeout(timer);
+    };
+  }, []);
+
   const garland = useMemo(() => buildGarland(width), [width]);
+  const flipGnome = active && phase !== "peek" && (phase === "run" ? exitLeft : facesLeft);
 
   const flakes = useMemo(
     () =>
@@ -104,6 +270,43 @@ export function HolidayDecor() {
           fill="#ffffff"
         />
       </svg>
+      <div
+        ref={sceneRef}
+        className={`holiday-gnome-scene is-${edge} is-${phase}${active ? " is-on" : ""}${flipGnome ? " is-flip" : ""} is-exit-${exitDir}`}
+      >
+        {active ? (
+          <img
+            key={`${edge}-${phase}-${throwTick}`}
+            ref={gnomeRef}
+            className="holiday-gnome"
+            src={gnomeSrc(phase, edge)}
+            alt=""
+          />
+        ) : null}
+        {shot ? (
+          <img
+            key={shot.id}
+            className="holiday-snowball-shot"
+            src={gnomeSnowballUrl}
+            alt=""
+            style={{
+              left: shot.fromX,
+              top: shot.fromY,
+              ["--shot-x" as string]: `${shot.dx}px`,
+              ["--shot-y" as string]: `${shot.dy}px`,
+            }}
+          />
+        ) : null}
+        {hits.map((hit) => (
+          <img
+            key={hit.id}
+            className="holiday-snow-hit"
+            src={gnomeSplatUrl}
+            alt=""
+            style={{ left: hit.x, top: hit.y }}
+          />
+        ))}
+      </div>
       <div className="holiday-snow">
         {flakes.map((flake) => (
           <span
