@@ -14,6 +14,8 @@ from app.models import (
     BookingAppointment,
     BookingDirection,
     BookingSpecialist,
+    ExtraServiceSale,
+    ExtraServiceType,
     SalesKpiManualSale,
     SalesKpiManualSalePayment,
     SalesKpiPlanItem,
@@ -22,9 +24,9 @@ from app.models import (
 from app.services.patient_ltv import classify_product_kind
 from app.services.payroll_rules import (
     PayrollFacts,
-    _procedure_bonus,
     is_free_gift_session,
     own_visit_count_bucket,
+    referral_extra_service_paid,
     referral_line_accrual,
     referral_procedure_line,
     referral_visit_paid,
@@ -52,7 +54,8 @@ def _in_month(dt: datetime | None, tz: ZoneInfo, day_from: date, day_to: date) -
     return day is not None and day_from <= day <= day_to
 
 
-_REFERRAL_LINES = ("osteopath", "tms", "lab", "massage")
+_REFERRAL_LINES = ("osteopath", "tms", "lab", "massage", "uzi", "procedure")
+_EXTRA_SERVICE_TAG = "__extra_service__"
 
 
 def _referral_cell() -> dict[str, int | Decimal]:
@@ -65,7 +68,10 @@ def referral_rows_from_visits(
     """Сводка «врач × услуга» из уже отфильтрованных по месяцу визитов со статусом «пришёл»."""
     by_doctor: dict[int, dict] = {}
     for user_id, full_name, service_amount, paid_amount, title, comment, direction_name in visits:
-        hit = referral_visit_paid(service_amount, paid_amount, direction_name, title, comment)
+        if (comment or "").strip() == _EXTRA_SERVICE_TAG:
+            hit = referral_extra_service_paid(paid_amount, title or direction_name)
+        else:
+            hit = referral_visit_paid(service_amount, paid_amount, direction_name, title, comment)
         if hit is None:
             continue
         line, amount = hit
@@ -87,17 +93,64 @@ def referral_rows_from_visits(
             paid = Decimal(cell["paid_amount"])
             cell["paid_amount"] = paid
             cell["accrual"] = referral_line_accrual(line, paid)
-        facts = PayrollFacts(
-            osteopath_paid=Decimal(services["osteopath"]["paid_amount"]),
-            tms_paid=Decimal(services["tms"]["paid_amount"]),
-            lab_paid=Decimal(services["lab"]["paid_amount"]),
-            massage_paid=Decimal(services["massage"]["paid_amount"]),
-        )
         row["count_total"] = sum(int(services[line]["count"]) for line in _REFERRAL_LINES)
         row["paid_total"] = sum((Decimal(services[line]["paid_amount"]) for line in _REFERRAL_LINES), Decimal("0"))
-        row["accrual_total"] = _procedure_bonus(facts)
+        row["accrual_total"] = sum(
+            (Decimal(services[line]["accrual"]) for line in _REFERRAL_LINES),
+            Decimal("0"),
+        )
         out.append(row)
     out.sort(key=lambda item: (str(item["full_name"]).casefold(), int(item["user_id"])))
+    return out
+
+
+async def load_extra_service_referral_visit_rows(
+    db: AsyncSession,
+    *,
+    company_id: int,
+    day_from: date,
+    day_to: date,
+) -> list[tuple]:
+    """Доп. услуги с «Направил» — в сводку врача (анализы → колонка lab)."""
+    tz = _tz()
+    start = datetime.combine(day_from, time.min, tzinfo=tz).astimezone(UTC) - timedelta(days=1)
+    end = datetime.combine(day_to, time.max, tzinfo=tz).astimezone(UTC) + timedelta(days=1)
+    rows = (
+        await db.execute(
+            select(
+                ExtraServiceSale.referred_by_user_id,
+                User.full_name,
+                ExtraServiceSale.amount,
+                ExtraServiceSale.sold_at,
+                ExtraServiceType.name,
+            )
+            .join(ExtraServiceType, ExtraServiceType.id == ExtraServiceSale.service_type_id)
+            .join(User, User.id == ExtraServiceSale.referred_by_user_id)
+            .where(
+                ExtraServiceSale.company_id == company_id,
+                ExtraServiceSale.status == "active",
+                ExtraServiceSale.referred_by_user_id.is_not(None),
+                ExtraServiceSale.amount > 0,
+                ExtraServiceSale.sold_at >= start,
+                ExtraServiceSale.sold_at <= end,
+            )
+        )
+    ).all()
+    out: list[tuple] = []
+    for user_id, full_name, amount, sold_at, type_name in rows:
+        if user_id is None or not _in_month(sold_at, tz, day_from, day_to):
+            continue
+        out.append(
+            (
+                int(user_id),
+                full_name or "",
+                amount,
+                amount,
+                type_name,
+                _EXTRA_SERVICE_TAG,
+                type_name,
+            )
+        )
     return out
 
 
@@ -150,6 +203,11 @@ async def load_referral_rows(
         if user_id is None or not _in_month(start_at, tz, day_from, day_to):
             continue
         packed.append((int(user_id), full_name or "", service, paid, title, comment, direction_name))
+    packed.extend(
+        await load_extra_service_referral_visit_rows(
+            db, company_id=company_id, day_from=day_from, day_to=day_to
+        )
+    )
     return referral_rows_from_visits(packed)
 
 

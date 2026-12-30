@@ -229,6 +229,25 @@ def test_referral_visit_counts_paid_procedure_and_skips_gifts():
     assert rows[1]["accrual_total"] == Decimal("10.00")
 
 
+def test_extra_service_referral_uzi_and_procedure():
+    from app.services.payroll_facts import referral_rows_from_visits
+    from app.services.payroll_rules import referral_extra_service_paid
+
+    assert referral_extra_service_paid(500, "УЗИ") == ("uzi", Decimal("500"))
+    assert referral_extra_service_paid(100, "Анализы") == ("lab", Decimal("100"))
+    assert referral_extra_service_paid(200, "Остиопат") == ("osteopath", Decimal("200"))
+    rows = referral_rows_from_visits(
+        [
+            (7, "Ганчина", 300, 300, "УЗИ", "__extra_service__", "УЗИ"),
+            (7, "Ганчина", 150, 150, "Другое", "__extra_service__", "Другое"),
+        ]
+    )
+    assert rows[0]["services"]["uzi"]["count"] == 1
+    assert rows[0]["services"]["procedure"]["count"] == 1
+    assert rows[0]["services"]["uzi"]["accrual"] == Decimal("15.00")
+    assert rows[0]["services"]["procedure"]["accrual"] == Decimal("7.50")
+
+
 def test_referral_lines_skip_speech_and_courses():
     assert referral_procedure_line("Массаж") == "massage"
     assert referral_procedure_line("Логомассаж") is None
@@ -238,6 +257,8 @@ def test_referral_lines_skip_speech_and_courses():
     assert referral_procedure_line("Анализы") == "lab"
     assert referral_procedure_line("Неврология", "Массаж спины") == "massage"
     assert referral_procedure_line("Массаж", "Логомассаж") is None
+    assert referral_procedure_line("УЗИ") == "uzi"
+    assert referral_procedure_line("ВЛОК") == "procedure"
 
 
 def test_filled_referrer_stays_unless_owner_or_funnel_admin():

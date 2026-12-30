@@ -9,6 +9,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from app.core.deps import CurrentCompanyId, CurrentUser
 from app.database import get_db
@@ -16,6 +17,7 @@ from app.models import ExtraServiceSale, ExtraServiceType, User, UserRole
 from app.schemas.extra_services import (
     ExtraServiceReportByClient,
     ExtraServiceReportByPayment,
+    ExtraServiceReportByReferrer,
     ExtraServiceReportByType,
     ExtraServiceReportOut,
     ExtraServiceSaleCreate,
@@ -135,6 +137,7 @@ def _sale_out(
     row: ExtraServiceSale,
     service_name: str,
     created_by_name: str | None = None,
+    referred_by_name: str | None = None,
 ) -> ExtraServiceSaleOut:
     return ExtraServiceSaleOut(
         id=int(row.id),
@@ -154,6 +157,8 @@ def _sale_out(
         status=row.status,
         created_by_user_id=int(row.created_by_user_id) if row.created_by_user_id is not None else None,
         created_by_name=created_by_name,
+        referred_by_user_id=int(row.referred_by_user_id) if row.referred_by_user_id is not None else None,
+        referred_by_name=referred_by_name,
         created_at=row.created_at,
     )
 
@@ -293,10 +298,13 @@ async def list_sales(
     limit: int = Query(300, ge=1, le=1000),
 ) -> list[ExtraServiceSaleOut]:
     _assert_access(current_user)
+    creator_u = aliased(User)
+    referrer_u = aliased(User)
     stmt = (
-        select(ExtraServiceSale, ExtraServiceType.name, User.full_name, User.email)
+        select(ExtraServiceSale, ExtraServiceType.name, creator_u.full_name, creator_u.email, referrer_u.full_name)
         .join(ExtraServiceType, ExtraServiceType.id == ExtraServiceSale.service_type_id)
-        .outerjoin(User, User.id == ExtraServiceSale.created_by_user_id)
+        .outerjoin(creator_u, creator_u.id == ExtraServiceSale.created_by_user_id)
+        .outerjoin(referrer_u, referrer_u.id == ExtraServiceSale.referred_by_user_id)
         .where(
             ExtraServiceSale.company_id == company_id,
             ExtraServiceSale.status == "active",
@@ -323,9 +331,9 @@ async def list_sales(
     stmt = stmt.order_by(ExtraServiceSale.sold_at.desc(), ExtraServiceSale.id.desc()).limit(limit)
     rows = (await db.execute(stmt)).all()
     out: list[ExtraServiceSaleOut] = []
-    for sale, service_name, full_name, email in rows:
+    for sale, service_name, full_name, email, ref_name in rows:
         by_name = (full_name or "").strip() or (email or None)
-        out.append(_sale_out(sale, service_name, by_name))
+        out.append(_sale_out(sale, service_name, by_name, (ref_name or "").strip() or None))
     return out
 
 
@@ -356,6 +364,14 @@ async def create_sale(
     payment = (body.payment_method or "").strip()
     if not payment:
         raise HTTPException(status_code=400, detail="Укажите способ оплаты")
+    referred_by: int | None = None
+    if body.referred_by_user_id is not None:
+        from app.services.referring_doctors import load_referring_doctors
+
+        doctors = await load_referring_doctors(db, company_id=company_id)
+        referred_by = int(body.referred_by_user_id)
+        if referred_by not in doctors:
+            raise HTTPException(status_code=400, detail="Выберите направившего врача из списка")
     row = ExtraServiceSale(
         company_id=company_id,
         service_type_id=int(stype.id),
@@ -371,13 +387,19 @@ async def create_sale(
         note=(body.note or "").strip() or None,
         status="active",
         created_by_user_id=int(current_user.id),
+        referred_by_user_id=referred_by,
         created_at=datetime.now(UTC),
     )
     db.add(row)
     await db.commit()
     await db.refresh(row)
     by_name = (getattr(current_user, "full_name", None) or "").strip() or getattr(current_user, "email", None)
-    return _sale_out(row, stype.name, by_name)
+    ref_name = None
+    if referred_by is not None:
+        ref_user = await db.get(User, referred_by)
+        if ref_user is not None:
+            ref_name = (ref_user.full_name or ref_user.email or "").strip() or None
+    return _sale_out(row, stype.name, by_name, ref_name)
 
 
 @router.delete("/sales/{sale_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -507,6 +529,35 @@ async def report(
         [(r[0], int(r[1] or 0), r[2] or 0, r[3] or 0, r[4] or 0) for r in by_payment_rows],
     )
 
+    by_referrer_rows = (
+        await db.execute(
+            select(
+                ExtraServiceSale.referred_by_user_id,
+                User.full_name,
+                User.email,
+                func.count(ExtraServiceSale.id),
+                func.coalesce(func.sum(ExtraServiceSale.amount), 0),
+                func.coalesce(func.sum(ExtraServiceSale.keep_amount), 0),
+                func.coalesce(func.sum(ExtraServiceSale.payout_amount), 0),
+            )
+            .join(User, User.id == ExtraServiceSale.referred_by_user_id)
+            .where(and_(*filters, ExtraServiceSale.referred_by_user_id.is_not(None)))
+            .group_by(ExtraServiceSale.referred_by_user_id, User.full_name, User.email)
+            .order_by(func.sum(ExtraServiceSale.amount).desc()),
+        )
+    ).all()
+    by_referrer = [
+        ExtraServiceReportByReferrer(
+            referred_by_user_id=int(r[0]) if r[0] is not None else None,
+            referrer_name=(str(r[1] or "").strip() or str(r[2] or "").strip() or "Врач"),
+            count=int(r[3] or 0),
+            amount_total=_money(r[4] or 0),
+            keep_total=_money(r[5] or 0),
+            payout_total=_money(r[6] or 0),
+        )
+        for r in by_referrer_rows
+    ]
+
     return ExtraServiceReportOut(
         count=count,
         amount_total=amount_total,
@@ -515,4 +566,5 @@ async def report(
         by_type=by_type,
         by_client=by_client,
         by_payment=by_payment,
+        by_referrer=by_referrer,
     )

@@ -1290,6 +1290,8 @@ export interface SalesKpiReferralDoctorRow {
   tms: SalesKpiReferralServiceCell;
   lab: SalesKpiReferralServiceCell;
   massage: SalesKpiReferralServiceCell;
+  uzi: SalesKpiReferralServiceCell;
+  procedure: SalesKpiReferralServiceCell;
   count_total: number;
   paid_total: string | number;
   accrual_total: string | number;

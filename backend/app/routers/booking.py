@@ -282,28 +282,9 @@ _REFERRER_ROLES = {
 
 
 async def _referring_doctors(db: AsyncSession, company_id: int) -> dict[int, tuple[str, str]]:
-    """user_id → (ФИО, специализация). Только невролог и эндокринолог."""
-    rows = (
-        await db.execute(
-            select(BookingSpecialist, User)
-            .join(User, User.id == BookingSpecialist.crm_user_id)
-            .where(
-                BookingSpecialist.company_id == company_id,
-                BookingSpecialist.is_active.is_(True),
-                BookingSpecialist.crm_user_id.is_not(None),
-                User.company_id == company_id,
-                User.is_active.is_(True),
-            )
-        )
-    ).all()
-    out: dict[int, tuple[str, str]] = {}
-    for spec, user in rows:
-        profile = payroll_profile("expert", spec.specialization)
-        if profile not in ("neurologist", "endocrinologist", "neurologist_referral"):
-            continue
-        title = (spec.specialization or "").strip() or "Врач"
-        out[int(user.id)] = ((user.full_name or spec.full_name or "").strip(), title)
-    return out
+    from app.services.referring_doctors import load_referring_doctors
+
+    return await load_referring_doctors(db, company_id=company_id)
 
 
 async def _referrer_name(db: AsyncSession, user_id: int | None) -> str | None:
@@ -1749,6 +1730,8 @@ async def _upsert_lead_for_appointment(
     responsible_manager_id: int | None,
     lead_pipeline_id: int | None,
     lead_stage_id: int | None,
+    creator_user_id: int | None = None,
+    creator_role: UserRole | None = None,
 ) -> int | None:
     """Карточка пациента = lead.id. Телефон не уникален: мама/ребёнок на один номер — две карты."""
     phone_digits = _norm_phone(patient_phone) or ""
@@ -1813,6 +1796,9 @@ async def _upsert_lead_for_appointment(
         ):
             # Владелец / прочие роли не становятся ответственными; admin и manager — да.
             manager_id = None
+    if manager_id is None and creator_role == UserRole.administrator and creator_user_id is not None:
+        # Новая карточка администратора остаётся у него, а не у случайного менеджера.
+        manager_id = int(creator_user_id)
     if manager_id is None and pipeline_id is not None:
         pipe = await db.get(Pipeline, int(pipeline_id))
         exclude_id = int(pipe.intake_manager_user_id) if pipe and pipe.intake_manager_user_id is not None else None
@@ -2515,6 +2501,8 @@ async def create_appointment(
             responsible_manager_id=upsert_responsible,
             lead_pipeline_id=body.lead_pipeline_id,
             lead_stage_id=body.lead_stage_id,
+            creator_user_id=int(current_user.id),
+            creator_role=current_user.role,
         )
         appointment_pipeline_id = body.lead_pipeline_id
         if lead_id is not None:

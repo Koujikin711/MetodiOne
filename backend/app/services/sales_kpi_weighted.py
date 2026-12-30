@@ -71,6 +71,19 @@ KPI_EXCLUDE_CLIENT_FIO_KEYS = frozenset(
         "халилова мавлуда",
     },
 )
+# Разово: не считать этого пациента в KPI указанного менеджера (остальные правила без изменений).
+KPI_SKIP_MANAGER_CLIENT_FIO: dict[int, frozenset[str]] = {
+    12: frozenset({"нозимов шахром"}),
+}
+
+
+def kpi_skip_for_manager_client(manager_id: int | None, client_name: str | None) -> bool:
+    if manager_id is None:
+        return False
+    fk = fio_key(client_name)
+    if not fk:
+        return False
+    return fk in KPI_SKIP_MANAGER_CLIENT_FIO.get(int(manager_id), frozenset())
 
 
 def course_brought_month_override(
@@ -487,6 +500,7 @@ async def load_brought_paid_detail(
 
     creator = aliased(User)
     responsible = aliased(User)
+    lead_manager = aliased(User)
     filters: list[ColumnElement[bool]] = [
         BookingAppointment.company_id == company_id,
         BookingAppointment.start_at >= start,
@@ -519,15 +533,23 @@ async def load_brought_paid_detail(
                 BookingAppointment.patient_name,
                 BookingAppointment.service_title,
                 Lead.manager_id,
+                BookingAppointment.lead_id,
+                Lead.source,
+                lead_manager.role,
             )
             .select_from(BookingAppointment)
             .join(Lead, Lead.id == BookingAppointment.lead_id, isouter=True)
             .join(PipelineStage, PipelineStage.id == Lead.status_id, isouter=True)
             .join(creator, creator.id == BookingAppointment.created_by_user_id, isouter=True)
             .join(responsible, responsible.id == BookingAppointment.responsible_manager_id, isouter=True)
+            .join(lead_manager, lead_manager.id == Lead.manager_id, isouter=True)
             .where(*filters),
         )
     ).all()
+    first_ids = await load_first_booking_ids(
+        db,
+        lead_ids={int(lead_id) for *_rest, lead_id, _source, _role in rows if lead_id is not None},
+    )
     # KPI-продажа курса/протокола на то же ФИО — визит не дублируем в «Привёл» / «Новых».
     kpi_fio_kinds = await _manual_sale_fio_product_kinds(
         db, company_id=company_id, pipeline_id=pipeline_id, ym=ym,
@@ -550,6 +572,9 @@ async def load_brought_paid_detail(
         patient_name,
         service_title,
         lead_manager_id,
+        lead_id,
+        lead_source,
+        lead_manager_role,
     ) in rows:
         manager_id = booking_client_owner_manager_id(
             lead_manager_id=int(lead_manager_id) if lead_manager_id is not None else None,
@@ -557,8 +582,17 @@ async def load_brought_paid_detail(
             created_role=created_role,
             responsible_id=responsible_id,
             responsible_role=responsible_role,
+            lead_manager_role=lead_manager_role,
+            new_record=booking_is_administrator_new_record(
+                created_role=created_role,
+                lead_source=lead_source,
+                appointment_id=int(appt_id),
+                first_appointment_id=first_ids.get(int(lead_id)) if lead_id is not None else None,
+            ),
         )
         if manager_id is None or specialist_id is None or direction_id is None:
+            continue
+        if kpi_skip_for_manager_client(int(manager_id), str(patient_name or "")):
             continue
         if kpi_client_excluded_from_brought(str(patient_name or "")):
             continue
@@ -725,6 +759,7 @@ async def load_booking_brought_refunds(
         return {}
     creator = aliased(User)
     responsible = aliased(User)
+    lead_manager = aliased(User)
     rows = (
         await db.execute(
             select(
@@ -737,12 +772,17 @@ async def load_booking_brought_refunds(
                 BookingAppointment.direction_id,
                 BookingAppointment.service_amount,
                 Lead.manager_id,
+                BookingAppointment.lead_id,
+                Lead.source,
+                lead_manager.role,
+                BookingAppointment.patient_name,
             )
             .select_from(BookingAppointment)
             .join(Lead, Lead.id == BookingAppointment.lead_id, isouter=True)
             .join(PipelineStage, PipelineStage.id == Lead.status_id, isouter=True)
             .join(creator, creator.id == BookingAppointment.created_by_user_id, isouter=True)
             .join(responsible, responsible.id == BookingAppointment.responsible_manager_id, isouter=True)
+            .join(lead_manager, lead_manager.id == Lead.manager_id, isouter=True)
             .where(
                 BookingAppointment.company_id == company_id,
                 BookingAppointment.id.in_(month_ids),
@@ -753,6 +793,10 @@ async def load_booking_brought_refunds(
             ),
         )
     ).all()
+    first_ids = await load_first_booking_ids(
+        db,
+        lead_ids={int(lead_id) for *_rest, lead_id, _source, _role, _pn in rows if lead_id is not None},
+    )
     out: dict[tuple[int, int, int, Decimal], Decimal] = {}
     for (
         appt_id,
@@ -764,6 +808,10 @@ async def load_booking_brought_refunds(
         direction_id,
         service_amount,
         lead_manager_id,
+        lead_id,
+        lead_source,
+        lead_manager_role,
+        patient_name,
     ) in rows:
         manager_id = booking_client_owner_manager_id(
             lead_manager_id=int(lead_manager_id) if lead_manager_id is not None else None,
@@ -771,8 +819,17 @@ async def load_booking_brought_refunds(
             created_role=created_role,
             responsible_id=responsible_id,
             responsible_role=responsible_role,
+            lead_manager_role=lead_manager_role,
+            new_record=booking_is_administrator_new_record(
+                created_role=created_role,
+                lead_source=lead_source,
+                appointment_id=int(appt_id),
+                first_appointment_id=first_ids.get(int(lead_id)) if lead_id is not None else None,
+            ),
         )
         if manager_id is None or specialist_id is None or direction_id is None:
+            continue
+        if kpi_skip_for_manager_client(int(manager_id), str(patient_name or "")):
             continue
         month_sum = sum(
             (amt for day, amt in refunds_by_appt.get(int(appt_id), []) if start.date() <= day < end.date()),
@@ -965,6 +1022,29 @@ async def load_fio_crm_owner_managers(
     return out
 
 
+def _role_value(role) -> str:
+    if role is None:
+        return ""
+    return str(getattr(role, "value", role) or "")
+
+
+def booking_is_administrator_new_record(
+    *,
+    created_role,
+    lead_source: str | None,
+    appointment_id: int | None,
+    first_appointment_id: int | None,
+) -> bool:
+    """Новая карточка из онлайн-записи, которую создал администратор клиники."""
+    if _role_value(created_role) != UserRole.administrator.value:
+        return False
+    if (lead_source or "").strip() != "Онлайн-запись":
+        return False
+    if appointment_id is None or first_appointment_id is None:
+        return False
+    return int(appointment_id) == int(first_appointment_id)
+
+
 def booking_client_owner_manager_id(
     *,
     lead_manager_id: int | None,
@@ -972,11 +1052,44 @@ def booking_client_owner_manager_id(
     created_role,
     responsible_id: int | None,
     responsible_role,
+    lead_manager_role=None,
+    new_record: bool = False,
 ) -> int | None:
-    """Визит: сначала менеджер карточки CRM, иначе ответственный/создатель записи."""
+    """Визит: новая запись администратора — ему; повтор остаётся менеджеру карточки."""
+    if new_record and created_by is not None and _role_value(created_role) == UserRole.administrator.value:
+        if (
+            responsible_id is not None
+            and _is_manager_role(responsible_role)
+            and _role_value(responsible_role) != UserRole.administrator.value
+        ):
+            return int(responsible_id)
+        return int(created_by)
     if lead_manager_id is not None:
+        # Повтор и запись на приём на карточке администратора — не его продажа.
+        if _role_value(lead_manager_role) == UserRole.administrator.value:
+            return None
         return int(lead_manager_id)
     return brought_booking_manager_id(created_by, created_role, responsible_id, responsible_role)
+
+
+async def load_first_booking_ids(
+    db: AsyncSession,
+    *,
+    lead_ids: set[int],
+) -> dict[int, int]:
+    if not lead_ids:
+        return {}
+    rows = (
+        await db.execute(
+            select(BookingAppointment.lead_id, func.min(BookingAppointment.id))
+            .where(
+                BookingAppointment.lead_id.in_(lead_ids),
+                BookingAppointment.status != "cancelled",
+            )
+            .group_by(BookingAppointment.lead_id),
+        )
+    ).all()
+    return {int(lead_id): int(first_id) for lead_id, first_id in rows if lead_id is not None and first_id is not None}
 
 
 def fio_key(name: str | None) -> str:
@@ -1067,7 +1180,7 @@ def brought_for_plan_item(
     Если услуги явно не выбраны, берём вошедшие суммы направления с именем услуги
     либо визит этого эксперта с её ценой. Курс и протокол: форма и такая же запись.
     """
-    incoming = _matched_brought(
+    incoming_buckets = _matched_brought_buckets(
         manager_id=manager_id,
         source_type=source_type,
         name=name,
@@ -1079,7 +1192,7 @@ def brought_for_plan_item(
         direction_names=direction_names,
         unit_price=unit_price,
     )
-    refunded = _matched_brought(
+    refund_buckets = _matched_brought_buckets(
         manager_id=manager_id,
         source_type=source_type,
         name=name,
@@ -1091,7 +1204,12 @@ def brought_for_plan_item(
         direction_names=direction_names,
         unit_price=unit_price,
     )
-    return (incoming - refunded).quantize(Decimal("0.01"))
+    keys = set(incoming_buckets) | set(refund_buckets)
+    total = sum(
+        (max(incoming_buckets.get(key, Decimal("0")) - refund_buckets.get(key, Decimal("0")), Decimal("0")) for key in keys),
+        Decimal("0"),
+    )
+    return total.quantize(Decimal("0.01"))
 
 
 def new_sales_for_plan_item(
@@ -1136,26 +1254,61 @@ def _matched_brought(
     direction_names: dict[int, str] | None = None,
     unit_price: Decimal | None = None,
 ) -> Decimal:
+    buckets = _matched_brought_buckets(
+        manager_id=manager_id,
+        source_type=source_type,
+        name=name,
+        direction_id=direction_id,
+        direction_ids=direction_ids,
+        specialist_ids=specialist_ids,
+        detail=detail,
+        manual=manual,
+        direction_names=direction_names,
+        unit_price=unit_price,
+    )
+    return sum(buckets.values(), Decimal("0")).quantize(Decimal("0.01"))
+
+
+def _matched_brought_buckets(
+    *,
+    manager_id: int,
+    source_type: str,
+    name: str,
+    direction_id: int | None,
+    direction_ids: list[int],
+    specialist_ids: list[int],
+    detail: dict,
+    manual: dict[tuple[int, str], Decimal],
+    direction_names: dict[int, str] | None = None,
+    unit_price: Decimal | None = None,
+) -> dict[tuple, Decimal]:
+    """Суммы по услуге, разбитые по корзинам (визит/форма).
+
+    Возврат вычитается только из той же корзины, а не из чужих оплат в строке плана.
+    """
+    label_key = (manager_id, _norm_kpi_label(name))
+    out: dict[tuple, Decimal] = {}
     named = service_direction_ids(name, direction_names)
     if (source_type or "manual") != "direction":
-        total = manual.get((manager_id, _norm_kpi_label(name)), Decimal("0"))
+        manual_amt = manual.get(label_key, Decimal("0"))
+        if manual_amt > 0:
+            out[label_key] = manual_amt
         if named:
             for key, amount in detail.items():
                 mid, _sid, did, _service_amount = _detail_row(key)
                 if mid == manager_id and did in named:
-                    total += amount
-        return total.quantize(Decimal("0.01"))
+                    bucket = _detail_row(key)
+                    out[bucket] = (out.get(bucket, Decimal("0")) + amount).quantize(Decimal("0.01"))
+        return out
     explicit = [int(d) for d in direction_ids]
     specs = {int(s) for s in specialist_ids}
     price = Decimal(str(unit_price or 0))
-    # Запись «Курс / Курс 15 / Протокол» на кабинете врача лежит в manual по имени услуги.
     from app.services.booking_directions import is_course_like_direction_name
 
-    total = (
-        manual.get((manager_id, _norm_kpi_label(name)), Decimal("0"))
-        if is_course_like_direction_name(name)
-        else Decimal("0")
-    )
+    if is_course_like_direction_name(name):
+        manual_amt = manual.get(label_key, Decimal("0"))
+        if manual_amt > 0:
+            out[label_key] = manual_amt
     for key, amount in detail.items():
         mid, sid, did, service_amount = _detail_row(key)
         if mid != manager_id:
@@ -1179,8 +1332,9 @@ def _matched_brought(
             pass
         else:
             continue
-        total += amount
-    return total.quantize(Decimal("0.01"))
+        bucket = _detail_row(key)
+        out[bucket] = (out.get(bucket, Decimal("0")) + amount).quantize(Decimal("0.01"))
+    return out
 
 
 async def _inject_course_brought_forces(
@@ -1845,8 +1999,8 @@ async def load_managers(
 ) -> list[tuple[int, str]]:
     """Активные менеджеры воронки — блоки KPI создаются автоматически.
 
-    Менеджер попадает в KPI по назначению на воронку. Администратор клиники
-    в список блоков не входит.
+    Менеджер и администратор клиники попадают в KPI по назначению на воронку.
+    У администратора считаются новые записи и его продажи, не повторы.
     """
     rows = (
         await db.execute(
@@ -1860,7 +2014,7 @@ async def load_managers(
             .where(
                 User.company_id == company_id,
                 User.is_active.is_(True),
-                User.role == UserRole.manager,
+                User.role.in_(KPI_SELLER_ROLES),
             )
             .order_by(User.full_name.asc().nulls_last(), User.email.asc()),
         )

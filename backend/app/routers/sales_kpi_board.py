@@ -111,8 +111,10 @@ from app.services.sales_kpi_weighted import (
     _manual_sale_fio_product_kinds,
     _norm_kpi_label,
     booking_client_owner_manager_id,
+    booking_is_administrator_new_record,
     build_manager_lines,
     brought_booking_manager_id,
+    load_first_booking_ids,
     completion_ratio,
     contribution,
     course_brought_force_entry,
@@ -125,6 +127,7 @@ from app.services.sales_kpi_weighted import (
     is_full_payment,
     is_main_course_product,
     kpi_client_excluded_from_brought,
+    kpi_skip_for_manager_client,
     kpi_client_owner_manager_id,
     payment_manager_on_board,
     sale_board_manager_id,
@@ -1522,6 +1525,7 @@ async def _service_earning_detail(
         )
         creator = aliased(User)
         responsible = aliased(User)
+        lead_manager = aliased(User)
         appt_q = (
             select(
                 BookingAppointment,
@@ -1529,12 +1533,15 @@ async def _service_earning_detail(
                 creator.role,
                 responsible.role,
                 Lead.manager_id,
+                Lead.source,
+                lead_manager.role,
             )
             .join(BookingDirection, BookingDirection.id == BookingAppointment.direction_id)
             .join(Lead, Lead.id == BookingAppointment.lead_id, isouter=True)
             .join(PipelineStage, PipelineStage.id == Lead.status_id, isouter=True)
             .join(creator, creator.id == BookingAppointment.created_by_user_id, isouter=True)
             .join(responsible, responsible.id == BookingAppointment.responsible_manager_id, isouter=True)
+            .join(lead_manager, lead_manager.id == Lead.manager_id, isouter=True)
             .where(
                 BookingAppointment.company_id == company_id,
                 BookingAppointment.start_at >= start,
@@ -1562,16 +1569,29 @@ async def _service_earning_detail(
         elif named_dirs:
             appt_q = appt_q.where(BookingAppointment.direction_id.in_(named_dirs))
         appt_rows = (await db.execute(appt_q)).all()
+        first_ids = await load_first_booking_ids(
+            db,
+            lead_ids={int(appt.lead_id) for appt, *_rest in appt_rows if appt.lead_id is not None},
+        )
         specs = {int(s) for s in specialist_ids} if specialist_ids else set()
-        for appt, dname, created_role, responsible_role, lead_mid in appt_rows:
+        for appt, dname, created_role, responsible_role, lead_mid, lead_source, lead_manager_role in appt_rows:
             mid = booking_client_owner_manager_id(
                 lead_manager_id=int(lead_mid) if lead_mid is not None else None,
                 created_by=appt.created_by_user_id,
                 created_role=created_role,
                 responsible_id=appt.responsible_manager_id,
                 responsible_role=responsible_role,
+                lead_manager_role=lead_manager_role,
+                new_record=booking_is_administrator_new_record(
+                    created_role=created_role,
+                    lead_source=lead_source,
+                    appointment_id=int(appt.id),
+                    first_appointment_id=first_ids.get(int(appt.lead_id)) if appt.lead_id is not None else None,
+                ),
             )
             if mid != manager_id:
+                continue
+            if kpi_skip_for_manager_client(int(manager_id), str(appt.patient_name or "")):
                 continue
             if kpi_client_excluded_from_brought(str(appt.patient_name or "")):
                 continue
@@ -4444,6 +4464,8 @@ async def company_report(
             tms=SalesKpiReferralServiceCell(**row["services"]["tms"]),
             lab=SalesKpiReferralServiceCell(**row["services"]["lab"]),
             massage=SalesKpiReferralServiceCell(**row["services"]["massage"]),
+            uzi=SalesKpiReferralServiceCell(**row["services"]["uzi"]),
+            procedure=SalesKpiReferralServiceCell(**row["services"]["procedure"]),
             count_total=int(row["count_total"]),
             paid_total=row["paid_total"],
             accrual_total=row["accrual_total"],

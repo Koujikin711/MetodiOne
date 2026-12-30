@@ -455,6 +455,8 @@ class SalesKpiReferralDoctorRow(BaseModel):
     tms: SalesKpiReferralServiceCell
     lab: SalesKpiReferralServiceCell
     massage: SalesKpiReferralServiceCell
+    uzi: SalesKpiReferralServiceCell = Field(default_factory=SalesKpiReferralServiceCell)
+    procedure: SalesKpiReferralServiceCell = Field(default_factory=SalesKpiReferralServiceCell)
     count_total: int = 0
     paid_total: Decimal = Decimal("0")
     accrual_total: Decimal = Decimal("0")

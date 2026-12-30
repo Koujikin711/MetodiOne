@@ -21,6 +21,7 @@ from app.services.sales_kpi_weighted import (
     fio_key,
     is_full_payment,
     kpi_client_excluded_from_brought,
+    kpi_skip_for_manager_client,
     kpi_client_owner_manager_id,
     payment_manager_on_board,
     new_sales_for_plan_item,
@@ -72,6 +73,11 @@ def test_kpi_owner_prefers_opened_not_new_lead_manager():
         )
         == 10
     )
+
+
+def test_mulkiya_skips_nozimov_shahrom_only():
+    assert kpi_skip_for_manager_client(12, "Нозимов Шахром")
+    assert not kpi_skip_for_manager_client(96, "Нозимов Шахром")
 
 
 def test_excluded_patients_hidden_from_brought():
@@ -155,6 +161,43 @@ def test_booking_owner_prefers_lead_over_creator():
             responsible_role=None,
         )
         == 10
+    )
+
+
+def test_administrator_new_record_counts_for_administrator():
+    assert (
+        booking_client_owner_manager_id(
+            lead_manager_id=20,
+            created_by=101,
+            created_role="administrator",
+            responsible_id=None,
+            responsible_role=None,
+            new_record=True,
+        )
+        == 101
+    )
+    assert (
+        booking_client_owner_manager_id(
+            lead_manager_id=20,
+            created_by=101,
+            created_role="administrator",
+            responsible_id=None,
+            responsible_role=None,
+            new_record=False,
+        )
+        == 20
+    )
+    assert (
+        booking_client_owner_manager_id(
+            lead_manager_id=101,
+            lead_manager_role="administrator",
+            created_by=101,
+            created_role="administrator",
+            responsible_id=None,
+            responsible_role=None,
+            new_record=False,
+        )
+        is None
     )
 
 
@@ -311,6 +354,25 @@ def test_full_payment_is_paid_at_least_the_service_price():
     assert is_full_payment(Decimal("1300"), Decimal("1500"))
     assert not is_full_payment(Decimal("1300"), Decimal("200"))
     assert not is_full_payment(Decimal("0"), Decimal("200"))
+
+
+def test_refund_does_not_eat_another_clients_consultation_payment():
+    """Возврат по одному визиту не уводит «Привёл» другого клиента в минус."""
+    detail = {(96, 9, 6, Decimal("250.00")): Decimal("250.00")}
+    refunds = {(96, 6, 6, Decimal("5600.00")): Decimal("600.00")}
+    names = {6: "Консультация"}
+    assert brought_for_plan_item(
+        manager_id=96,
+        source_type="direction",
+        name="Консультация",
+        direction_id=6,
+        direction_ids=[],
+        specialist_ids=[],
+        detail=detail,
+        manual={},
+        direction_names=names,
+        refund_detail=refunds,
+    ) == Decimal("250.00")
 
 
 def test_brought_is_any_incoming_minus_refund_not_full_price():

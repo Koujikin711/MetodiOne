@@ -3466,8 +3466,9 @@ function CompanyReportSection({
         <h3 className="mb-3 text-lg font-semibold text-[var(--mo-text)]">По направлениям</h3>
         <p className="mb-3 text-sm lux-caption">
           Визит попадает, если статус «пришёл», дата в этом месяце и оплата больше нуля. В «Направил»
-          стоит этот врач. Число — сколько раз направил, под ним — оплаченная сумма. Подарочный массаж
-          и ТМС не входят. Логомассаж и курсы не входят.
+          стоит этот врач. Остеопатия — 3%, остальные колонки — 5%. Доп. услуги с врачом в «Направил»
+          тоже здесь (УЗИ, анализы, прочее). Число — сколько раз направил, под ним — сумма. Курсы,
+          логомассаж, подарочный массаж и ТМС не входят.
         </p>
         <div className="overflow-x-auto">
           <table className="kpi-data-table min-w-[900px] text-sm">
@@ -3478,6 +3479,8 @@ function CompanyReportSection({
                 <th className="py-2 pr-3">ТМС · 5%</th>
                 <th className="py-2 pr-3">Анализы · 5%</th>
                 <th className="py-2 pr-3">Массаж · 5%</th>
+                <th className="py-2 pr-3">УЗИ · 5%</th>
+                <th className="py-2 pr-3">Прочее · 5%</th>
                 <th className="py-2 pr-3">Начисление</th>
               </tr>
             </thead>
@@ -3489,12 +3492,18 @@ function CompanyReportSection({
                   <ReferralCountCell cell={row.tms} />
                   <ReferralCountCell cell={row.lab} />
                   <ReferralCountCell cell={row.massage} />
+                  <ReferralCountCell
+                    cell={row.uzi ?? { count: 0, paid_amount: 0, accrual: 0 }}
+                  />
+                  <ReferralCountCell
+                    cell={row.procedure ?? { count: 0, paid_amount: 0, accrual: 0 }}
+                  />
                   <td className="py-2 pr-3 tabular-nums">{formatMoney(num(row.accrual_total))}</td>
                 </tr>
               ))}
               {(data.referral_rows ?? []).length === 0 ? (
                 <tr>
-                  <td colSpan={6} className="py-3 mo-muted">
+                  <td colSpan={8} className="py-3 mo-muted">
                     За этот месяц направлений нет
                   </td>
                 </tr>
@@ -3512,6 +3521,15 @@ function CompanyReportSection({
                   </td>
                   <td className="py-2 pr-3 font-semibold tabular-nums">
                     {(data.referral_rows ?? []).reduce((sum, row) => sum + row.massage.count, 0)}
+                  </td>
+                  <td className="py-2 pr-3 font-semibold tabular-nums">
+                    {(data.referral_rows ?? []).reduce((sum, row) => sum + (row.uzi?.count ?? 0), 0)}
+                  </td>
+                  <td className="py-2 pr-3 font-semibold tabular-nums">
+                    {(data.referral_rows ?? []).reduce(
+                      (sum, row) => sum + (row.procedure?.count ?? 0),
+                      0,
+                    )}
                   </td>
                   <td className="py-2 pr-3 font-semibold tabular-nums">
                     {formatMoney(

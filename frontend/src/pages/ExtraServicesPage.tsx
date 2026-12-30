@@ -38,6 +38,14 @@ type ExtraServiceSale = {
   payment_method: string | null;
   note: string | null;
   created_by_name: string | null;
+  referred_by_user_id: number | null;
+  referred_by_name: string | null;
+};
+
+type ReferringDoctor = {
+  user_id: number;
+  full_name: string;
+  title: string;
 };
 
 type ExtraServiceReport = {
@@ -63,6 +71,14 @@ type ExtraServiceReport = {
   }>;
   by_payment?: Array<{
     payment_method: string;
+    count: number;
+    amount_total: number | string;
+    keep_total: number | string;
+    payout_total: number | string;
+  }>;
+  by_referrer?: Array<{
+    referred_by_user_id: number | null;
+    referrer_name: string;
     count: number;
     amount_total: number | string;
     keep_total: number | string;
@@ -188,6 +204,12 @@ export function ExtraServicesPage() {
     queryFn: () => apiFetch<ExtraServiceType[]>("/api/extra-services/types"),
     enabled: accessOk,
   });
+  const referringDoctorsQuery = useQuery({
+    queryKey: ["booking-referring-doctors"],
+    queryFn: () => apiFetch<ReferringDoctor[]>("/api/booking/referring-doctors"),
+    enabled: accessOk,
+    staleTime: 60_000,
+  });
   const activeTypes = useMemo(
     () => (typesQuery.data ?? []).filter((t) => t.is_active),
     [typesQuery.data],
@@ -201,6 +223,7 @@ export function ExtraServicesPage() {
   const [paymentPreset, setPaymentPreset] = useState<string>("");
   const [paymentCustom, setPaymentCustom] = useState("");
   const [note, setNote] = useState("");
+  const [referredByUserId, setReferredByUserId] = useState<number | "">("");
   const [uziSelected, setUziSelected] = useState<Set<UziSubtypeId>>(() => new Set());
   const paymentMethod =
     paymentPreset === "other" ? paymentCustom.trim() : paymentPreset.trim();
@@ -238,6 +261,7 @@ export function ExtraServicesPage() {
           sold_at: soldDate ? soldAtIsoFromDate(soldDate) : null,
           payment_method: paymentMethod,
           note: mergedNote,
+          ...(typeof referredByUserId === "number" ? { referred_by_user_id: referredByUserId } : {}),
         }),
       });
     },
@@ -250,6 +274,7 @@ export function ExtraServicesPage() {
       setPaymentCustom("");
       setNote("");
       setUziSelected(new Set());
+      setReferredByUserId("");
       void qc.invalidateQueries({ queryKey: ["extra-service-sales"] });
       void qc.invalidateQueries({ queryKey: ["extra-service-report"] });
     },
@@ -523,6 +548,24 @@ export function ExtraServicesPage() {
               </div>
             ) : null}
             <label className="extra-services-field">
+              <span className="extra-services-field__label">Направил (врач)</span>
+              <select
+                className={fieldClass}
+                value={referredByUserId}
+                onChange={(e) =>
+                  setReferredByUserId(e.target.value ? Number(e.target.value) : "")
+                }
+              >
+                <option value="">— не указан —</option>
+                {(referringDoctorsQuery.data ?? []).map((d) => (
+                  <option key={d.user_id} value={d.user_id}>
+                    {d.full_name}
+                    {d.title ? ` · ${d.title}` : ""}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="extra-services-field">
               <span className="extra-services-field__label">ФИО клиента</span>
               <input
                 className={fieldClass}
@@ -646,6 +689,7 @@ export function ExtraServicesPage() {
                       <span>{s.service_name}</span>
                       {s.client_phone ? <span>{s.client_phone}</span> : null}
                       {s.payment_method ? <span>{s.payment_method}</span> : null}
+                      {s.referred_by_name ? <span>Направил: {s.referred_by_name}</span> : null}
                     </div>
                   </div>
                   <div className="extra-services-recent__money">
@@ -889,6 +933,36 @@ export function ExtraServicesPage() {
               </section>
 
               <section className="extra-services-report-block">
+                <h2 className="extra-services-report-block__title">По направившим</h2>
+                <div className="extra-services-report-table-wrap">
+                  <table className="mo-table extra-services-report-table min-w-[520px]">
+                    <thead>
+                      <tr>
+                        <th>Врач</th>
+                        <th>Кол-во</th>
+                        <th>Сумма</th>
+                        <th>Клиника</th>
+                        <th>Партнёр</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {(reportQuery.data.by_referrer ?? []).map((r) => (
+                        <tr key={r.referred_by_user_id ?? r.referrer_name}>
+                          <td className="font-medium">{r.referrer_name}</td>
+                          <td className="tabular-nums">{r.count}</td>
+                          <td className="tabular-nums whitespace-nowrap">{formatMoney(r.amount_total)}</td>
+                          <td className="tabular-nums whitespace-nowrap kpi-actual-value">
+                            {formatMoney(r.keep_total)}
+                          </td>
+                          <td className="tabular-nums whitespace-nowrap">{formatMoney(r.payout_total)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </section>
+
+              <section className="extra-services-report-block">
                 <h2 className="extra-services-report-block__title">По услугам</h2>
                 <div className="extra-services-report-table-wrap">
                   <table className="mo-table extra-services-report-table min-w-[520px]">
@@ -980,6 +1054,7 @@ export function ExtraServicesPage() {
                   <th className="extra-services-col-money">Оплатил</th>
                   <th className="extra-services-col-money">Клиника</th>
                   <th className="extra-services-col-money">Партнёр</th>
+                  <th>Направил</th>
                   <th>Кто внёс</th>
                   <th />
                 </tr>
@@ -998,6 +1073,7 @@ export function ExtraServicesPage() {
                       {formatMoney(s.keep_amount)}
                     </td>
                     <td className="extra-services-col-money whitespace-nowrap">{formatMoney(s.payout_amount)}</td>
+                    <td className="whitespace-nowrap text-xs">{s.referred_by_name || "—"}</td>
                     <td className="whitespace-nowrap text-xs mo-muted">{firstNameOnly(s.created_by_name)}</td>
                     <td className="whitespace-nowrap">
                       <button

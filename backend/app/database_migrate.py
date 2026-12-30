@@ -4158,6 +4158,25 @@ async def ensure_extra_services_tables(conn: AsyncConnection, database_url: str)
         await conn.execute(
             text("ALTER TABLE extra_service_sales ADD COLUMN IF NOT EXISTS payment_method VARCHAR(80)"),
         )
+    if sqlite:
+        r = await conn.execute(text("PRAGMA table_info(extra_service_sales)"))
+        sale_cols = {row[1] for row in r.fetchall()}
+        if sale_cols and "referred_by_user_id" not in sale_cols:
+            await conn.execute(text("ALTER TABLE extra_service_sales ADD COLUMN referred_by_user_id INTEGER"))
+    else:
+        await conn.execute(
+            text(
+                "ALTER TABLE extra_service_sales "
+                "ADD COLUMN IF NOT EXISTS referred_by_user_id INTEGER "
+                "REFERENCES users(id) ON DELETE SET NULL"
+            ),
+        )
+        await conn.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_extra_service_sales_referred_by_user_id "
+                "ON extra_service_sales (referred_by_user_id)"
+            ),
+        )
     await conn.execute(
         text(
             """UPDATE extra_service_sales

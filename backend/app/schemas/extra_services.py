@@ -42,6 +42,7 @@ class ExtraServiceSaleCreate(BaseModel):
     sold_at: datetime | None = None
     payment_method: str = Field(..., min_length=1, max_length=80)
     note: str | None = Field(None, max_length=2000)
+    referred_by_user_id: int | None = Field(None, ge=1)
 
 
 class ExtraServiceSaleOut(BaseModel):
@@ -62,6 +63,8 @@ class ExtraServiceSaleOut(BaseModel):
     status: str
     created_by_user_id: int | None = None
     created_by_name: str | None = None
+    referred_by_user_id: int | None = None
+    referred_by_name: str | None = None
     created_at: datetime | None = None
 
     model_config = {"from_attributes": True}
@@ -93,6 +96,15 @@ class ExtraServiceReportByPayment(BaseModel):
     payout_total: Decimal
 
 
+class ExtraServiceReportByReferrer(BaseModel):
+    referred_by_user_id: int | None = None
+    referrer_name: str
+    count: int
+    amount_total: Decimal
+    keep_total: Decimal
+    payout_total: Decimal
+
+
 class ExtraServiceReportOut(BaseModel):
     count: int
     amount_total: Decimal
@@ -101,3 +113,4 @@ class ExtraServiceReportOut(BaseModel):
     by_type: list[ExtraServiceReportByType]
     by_client: list[ExtraServiceReportByClient]
     by_payment: list[ExtraServiceReportByPayment] = []
+    by_referrer: list[ExtraServiceReportByReferrer] = []

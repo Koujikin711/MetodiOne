@@ -62,23 +62,59 @@ def service_line(name: str | None) -> str:
         return "tms"
     if "анализ" in k or "лаборат" in k:
         return "lab"
+    if "узи" in k or "uzi" in k:
+        return "uzi"
     if "массаж" in k:
         return "massage"
     return "other"
 
 
-_REFERRAL_LINES = frozenset({"osteopath", "tms", "lab", "massage"})
+_REFERRAL_LINES = frozenset({"osteopath", "tms", "lab", "massage", "uzi", "procedure"})
+_REFERRAL_SKIP_TEXT = ("курс 15", "курс", "протокол", "логомассаж", "логопед", "экзам")
 
 
 def referral_procedure_line(*names: str | None) -> str | None:
-    """Остеопатия, ТМС, анализы, массаж. Логомассаж и курс сюда не входят."""
+    """Направления врача: остеопат 3%, остальные процедуры 5%. Курс и логомассаж не входят."""
     lines = [service_line(name) for name in names if (name or "").strip()]
     if "speech_massage" in lines:
         return None
+    text = " ".join((n or "") for n in names).casefold().replace("ё", "е")
+    if any(x in text for x in _REFERRAL_SKIP_TEXT):
+        return None
     for line in lines:
-        if line in _REFERRAL_LINES:
+        if line in {"osteopath", "tms", "lab", "massage", "uzi"}:
             return line
+    if any((n or "").strip() for n in names):
+        return "procedure"
     return None
+
+
+def extra_service_referral_line(type_name: str | None) -> str | None:
+    """Доп. услуга с «Направил»: всё по 5%, кроме остеопата (3%)."""
+    name = (type_name or "").strip()
+    if not name:
+        return None
+    line = service_line(name)
+    if line == "speech_massage":
+        return None
+    if line == "osteopath":
+        return "osteopath"
+    if line in {"tms", "lab", "massage", "uzi"}:
+        return line
+    return "procedure"
+
+
+def referral_extra_service_paid(
+    paid_amount: Decimal | str | int | float | None,
+    type_name: str | None,
+) -> tuple[str, Decimal] | None:
+    amount = Decimal(str(paid_amount or 0))
+    if amount <= 0:
+        return None
+    line = extra_service_referral_line(type_name)
+    if line is None:
+        return None
+    return line, amount
 
 
 def referral_visit_paid(
@@ -88,8 +124,8 @@ def referral_visit_paid(
 ) -> tuple[str, Decimal] | None:
     """Оплаченный визит, который входит в процент направившего врача.
 
-    Нужны оплата больше нуля и услуга остеопатии, ТМС, анализов или массажа.
-    Подарочный массаж и ТМС не входят. Логомассаж и курсы не входят.
+    Оплата больше нуля. Остеопат 3%, остальные направления 5%. Курсы и логомассаж не входят.
+    Подарочный массаж и ТМС не входят.
     """
     amount = Decimal(str(paid_amount or 0))
     if amount <= 0:
