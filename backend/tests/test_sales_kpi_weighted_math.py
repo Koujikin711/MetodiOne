@@ -30,6 +30,7 @@ from app.services.sales_kpi_weighted import (
     kpi_booking_created_cutoff,
     manual_sale_counts_in_kpi,
     manual_sale_threshold_crossed_at,
+    earning_detail_pay_kind,
     new_sale_waits_for_full_price,
     protocol_brought_waits_for_full_price,
     protocol_full_pay_credits_for_payments,
@@ -707,6 +708,49 @@ def test_makhmadov_mavlonchon_october_force_5600_mulkiya():
         ym=date(2026, 9, 1),
         client_name="Махмадов Мавлончон",
     ) is None
+
+
+def test_course15_first_partial_payment_is_advance_not_topup():
+    assert (
+        earning_detail_pay_kind(
+            is_new=False,
+            paid=Decimal("300"),
+            price=Decimal("1300"),
+            payment_count=1,
+            had_prior_payment=False,
+        )
+        == "advance"
+    )
+    assert (
+        earning_detail_pay_kind(
+            is_new=False,
+            paid=Decimal("500"),
+            price=Decimal("1300"),
+            payment_count=2,
+            had_prior_payment=False,
+        )
+        == "topup"
+    )
+    assert (
+        earning_detail_pay_kind(
+            is_new=False,
+            paid=Decimal("600"),
+            price=Decimal("1300"),
+            payment_count=1,
+            had_prior_payment=True,
+        )
+        == "topup"
+    )
+    assert (
+        earning_detail_pay_kind(
+            is_new=True,
+            paid=Decimal("1300"),
+            price=Decimal("1300"),
+            payment_count=1,
+            had_prior_payment=False,
+        )
+        == "new"
+    )
 
 
 def test_booking_package_label_uses_service_title_not_doctor_cabinet():

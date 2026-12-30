@@ -606,6 +606,8 @@ class SalesKpiEarningDetailRow(BaseModel):
     # Платёж(и) менеджера за месяц — для показа в колонке, даже если в заработок не вошло.
     month_paid_amount: Decimal = Decimal("0")
     is_new: bool = False
+    # new | advance | topup — подпись в списке; is_new по-прежнему только для «Новых».
+    pay_kind: str = "topup"
     note: str | None = None
 
 

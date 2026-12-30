@@ -481,6 +481,13 @@ function paymentKindLabel(kind: string): string {
   return "оплата";
 }
 
+function earningDetailKindLabel(row: { is_new?: boolean; pay_kind?: string | null }): string {
+  if (row.pay_kind === "advance") return "аванс";
+  if (row.pay_kind === "new" || row.is_new) return "новый";
+  if (row.pay_kind === "topup") return "доплата";
+  return row.is_new ? "новый" : "доплата";
+}
+
 /** Карточка пациента из продажи курса/протокола — полная история оплат. */
 function manualSaleToPatientCard(sale: SalesKpiManualSale): SalesKpiDebtorRow {
   return {
@@ -3083,7 +3090,7 @@ function SalesReportSection({
                             </div>
                             <p className="text-[11px] mo-muted">
                               цена {formatMoney(num(r.service_amount))} · оплачено {formatMoney(num(r.paid_amount))}
-                              {r.is_new ? " · новый" : " · доплата"}
+                              {` · ${earningDetailKindLabel(r)}`}
                               {r.sold_at ? ` · ${String(r.sold_at).slice(0, 10)}` : ""}
                               {notPaid && r.note ? ` · ${r.note}` : ""}
                             </p>
@@ -3125,7 +3132,7 @@ function SalesReportSection({
                               <td className="text-[11px] mo-muted">
                                 {notPaid && r.note
                                   ? r.note
-                                  : `${r.is_new ? "новый" : "доплата"}${r.source === "booking" ? " · запись" : " · KPI"}`}
+                                  : `${earningDetailKindLabel(r)}${r.source === "booking" ? " · запись" : " · KPI"}`}
                               </td>
                             </tr>
                             );

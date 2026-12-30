@@ -1100,6 +1100,8 @@ export interface SalesKpiEarningDetailRow {
   /** Платёж месяца для показа; в заработок идёт только brought_amount. */
   month_paid_amount?: string | number;
   is_new?: boolean;
+  /** new | advance | topup */
+  pay_kind?: "new" | "advance" | "topup" | string;
   note: string | null;
 }
 

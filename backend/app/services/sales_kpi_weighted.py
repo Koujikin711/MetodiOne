@@ -362,6 +362,27 @@ def new_sale_waits_for_full_price(product_name: str | None) -> bool:
     return classify_product_kind(product_name) in {"protocol", "course_15"}
 
 
+def earning_detail_pay_kind(
+    *,
+    is_new: bool,
+    paid,
+    price,
+    payment_count: int,
+    had_prior_payment: bool,
+) -> str:
+    """Подпись строки детализации: новый / аванс / доплата.
+
+    Первый неполный платёж — аванс. Доплата только если платёж уже был раньше.
+    """
+    if is_new:
+        return "new"
+    if had_prior_payment or int(payment_count or 0) > 1:
+        return "topup"
+    if not is_full_payment(price, paid):
+        return "advance"
+    return "topup"
+
+
 def protocol_full_pay_credits_for_payments(
     *,
     service_amount,

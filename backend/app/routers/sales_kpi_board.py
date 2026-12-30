@@ -145,6 +145,7 @@ from app.services.sales_kpi_weighted import (
     load_manual_refunds_by_label,
     brought_for_plan_item,
     new_sales_for_plan_item,
+    earning_detail_pay_kind,
     earning_from_brought,
     load_plan_item_services,
     load_plan_item_specialists,
@@ -1496,6 +1497,7 @@ async def _service_earning_detail(
                 note = "ниже мин." if is_main_course_product(item.name) else "неполный"
             else:
                 note = "неполный"
+            had_prior_payment = any(paid_at < start for paid_at, _amt, _mid in payments)
             rows.append(
                 SalesKpiEarningDetailRow(
                     source="kpi",
@@ -1509,6 +1511,13 @@ async def _service_earning_detail(
                     brought_amount=brought_amt.quantize(Decimal("0.01")),
                     month_paid_amount=month_paid_amt.quantize(Decimal("0.01")),
                     is_new=is_new,
+                    pay_kind=earning_detail_pay_kind(
+                        is_new=is_new,
+                        paid=paid,
+                        price=price,
+                        payment_count=len(payments),
+                        had_prior_payment=had_prior_payment,
+                    ),
                     note=note,
                 ),
             )
@@ -1562,6 +1571,41 @@ async def _service_earning_detail(
         elif named_dirs:
             appt_q = appt_q.where(BookingAppointment.direction_id.in_(named_dirs))
         appt_rows = (await db.execute(appt_q)).all()
+        appt_ids = [int(appt.id) for appt, *_rest in appt_rows]
+        booking_pay_counts: dict[int, int] = {aid: 0 for aid in appt_ids}
+        if appt_ids:
+            osv_rows = (
+                await db.execute(
+                    select(FinanceOsvRow.external_key).where(
+                        FinanceOsvRow.company_id == company_id,
+                        FinanceOsvRow.source == "booking_payment",
+                        FinanceOsvRow.revenue > 0,
+                        or_(
+                            *[
+                                FinanceOsvRow.external_key.like(f"crm:booking_pay:{aid}:%")
+                                for aid in appt_ids
+                            ]
+                        ),
+                    )
+                )
+            ).all()
+            for (ext_key,) in osv_rows:
+                parts = str(ext_key or "").split(":")
+                if len(parts) >= 3 and parts[0] == "crm" and parts[1] == "booking_pay":
+                    try:
+                        aid = int(parts[2])
+                    except ValueError:
+                        continue
+                    if aid in booking_pay_counts:
+                        booking_pay_counts[aid] += 1
+            missing_ids = [aid for aid, n in booking_pay_counts.items() if n <= 0]
+            if missing_ids:
+                audit_pays = await _booking_payment_events(
+                    db, company_id=company_id, appointment_ids=missing_ids,
+                )
+                for aid, events in audit_pays.items():
+                    if aid in booking_pay_counts and events:
+                        booking_pay_counts[aid] = len(events)
         specs = {int(s) for s in specialist_ids} if specialist_ids else set()
         for appt, dname, created_role, responsible_role, lead_mid in appt_rows:
             mid = booking_client_owner_manager_id(
@@ -1622,6 +1666,7 @@ async def _service_earning_detail(
                 note = "ниже мин."
             else:
                 note = "неполный"
+            pay_count = int(booking_pay_counts.get(int(appt.id), 0) or 0)
             rows.append(
                 SalesKpiEarningDetailRow(
                     source="booking",
@@ -1635,6 +1680,13 @@ async def _service_earning_detail(
                     brought_amount=brought_amt.quantize(Decimal("0.01")),
                     month_paid_amount=paid.quantize(Decimal("0.01")),
                     is_new=is_new,
+                    pay_kind=earning_detail_pay_kind(
+                        is_new=is_new,
+                        paid=paid,
+                        price=price,
+                        payment_count=pay_count if pay_count > 0 else 1,
+                        had_prior_payment=False,
+                    ),
                     note=note,
                 ),
             )
