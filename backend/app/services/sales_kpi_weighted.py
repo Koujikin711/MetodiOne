@@ -1999,8 +1999,8 @@ async def load_managers(
 ) -> list[tuple[int, str]]:
     """Активные менеджеры воронки — блоки KPI создаются автоматически.
 
-    Менеджер и администратор клиники попадают в KPI по назначению на воронку.
-    У администратора считаются новые записи и его продажи, не повторы.
+    Менеджер попадает в KPI по назначению на воронку. Администратор клиники
+    в список блоков не входит (учёт новых записей — в расчёте, не отдельная карточка).
     """
     rows = (
         await db.execute(
@@ -2014,7 +2014,7 @@ async def load_managers(
             .where(
                 User.company_id == company_id,
                 User.is_active.is_(True),
-                User.role.in_(KPI_SELLER_ROLES),
+                User.role == UserRole.manager,
             )
             .order_by(User.full_name.asc().nulls_last(), User.email.asc()),
         )
